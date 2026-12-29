@@ -247,8 +247,10 @@ struct WLANFilterConfig: Hashable, Equatable, Sendable {
     var macAddressControlEnabled: Bool
     var macFilterPolicy: Int
     var macFilters: [MACFilterEntry]
-    /// Exact container key detected from GET `/api/ntwk/wlanfilterone` (typically `"MacFilters"`).
-    var macFiltersFieldKey: String = "MacFilters"
+    /// Human-readable SSID name returned by `/api/ntwk/wlanfilterone` (e.g. "maghrabiy").
+    var ssidName: String? = nil
+    /// Exact container key detected from GET `/api/ntwk/wlanfilterone` (e.g. `"MACAddresses"`).
+    var macFiltersFieldKey: String = "MACAddresses"
     /// Exact per-item MAC key detected from GET `/api/ntwk/wlanfilterone` (typically `"MACAddress"`).
     var macEntryFieldKey: String = "MACAddress"
     /// Preserved raw JSON dictionary returned by the router for this SSID.
@@ -378,8 +380,10 @@ struct WLANBasicConfig: Hashable, Equatable, Sendable {
     var beaconType: String?
     /// Exact password field key returned by the router (`PreSharedKey`, `KeyPassphrase`, etc.)
     var passwordFieldKey: String
-    /// Exact max-clients field key returned by the router (`MaxAssociateNum`, `AssociateDeviceNum`, etc.)
+    /// Exact max-clients field key returned by the router (`AssociateDeviceNum`, `MaxAssociateNum`, etc.)
     var maxDevicesFieldKey: String
+    /// Whether the max-clients key was actually present in the router's JSON response
+    var maxDevicesFieldFound: Bool = false
     /// Full raw JSON dictionary returned by GET `/api/ntwk/WlanBasic` (or discovered endpoint) so untouched fields are preserved on POST
     var rawFields: [String: JSONValue]
     /// Discovered router endpoint path that served this config (e.g. `/api/ntwk/WlanBasic`)
@@ -400,7 +404,8 @@ struct WLANBasicConfig: Hashable, Equatable, Sendable {
             frequencyBand: "2.4GHz",
             beaconType: nil,
             passwordFieldKey: "PreSharedKey",
-            maxDevicesFieldKey: "MaxAssociateNum",
+            maxDevicesFieldKey: "AssociateDeviceNum",
+            maxDevicesFieldFound: false,
             rawFields: [:],
             endpointPath: "/api/ntwk/WlanBasic"
         )

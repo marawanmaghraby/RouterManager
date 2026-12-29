@@ -243,10 +243,12 @@ final class RouterDashboardViewModel: ObservableObject {
         isLoadingWiFiSettings = false
     }
 
-    // MARK: - Dedicated Direct Unblock (Keeps Blacklist Active)
+    // MARK: - Dedicated Direct Unblock (Handles Huawei Error 40108035)
 
-    /// Removes ONLY the specified MAC address from `MacFilters` and POSTs the remaining array
-    /// while strictly keeping `MACAddressControlEnabled: true` and `MacFilterPolicy: 0` (Blacklist).
+    /// Removes ONLY the specified MAC address from `MacFilters`:
+    /// - If 1+ MACs remain, keeps `MACAddressControlEnabled: true` and `MacFilterPolicy: 0` (Blacklist).
+    /// - If removing this MAC empties `MacFilters` (`count == 0`), sets `MACAddressControlEnabled: false`
+    ///   because Huawei HG630 V2 rejects `MACAddressControlEnabled: true` with an empty list (`error: 40108035`).
     func unblockMAC(_ macAddress: String, on slot: SSIDSlot) async {
         guard let normalizedMAC = MACAddressAnalyzer.normalize(macAddress) else {
             showBanner("Invalid MAC address format.", style: .error)
@@ -258,14 +260,18 @@ final class RouterDashboardViewModel: ObservableObject {
 
         var config = filterConfig(for: slot)
         config.macFilters.removeAll { $0.macAddress.caseInsensitiveCompare(normalizedMAC) == .orderedSame }
-        // CRITICAL: Always keep Blacklist mode active (MACAddressControlEnabled = true, MacFilterPolicy = 0)
-        config.macAddressControlEnabled = true
         config.macFilterPolicy = 0
+        let clearedLastEntry = config.macFilters.isEmpty
+        config.macAddressControlEnabled = !clearedLastEntry
 
         do {
             try await api.updateWLANFilter(config)
             wlanFilters[slot] = config
-            showBanner("Unblocked \(normalizedMAC) on \(slot.displayName).", style: .success)
+            if clearedLastEntry {
+                showBanner("Unblocked last device on \(slot.displayName) (MAC filter auto-disabled).", style: .success)
+            } else {
+                showBanner("Unblocked \(normalizedMAC) on \(slot.displayName) (\(config.macFilters.count) still blocked).", style: .success)
+            }
 
             // Brief delay so Huawei HG630 V2 commits the updated filter list before re-reading
             try? await Task.sleep(nanoseconds: 450_000_000)
@@ -425,6 +431,11 @@ final class RouterDashboardViewModel: ObservableObject {
 
         guard config.macFilters.count != originalCount else { return }
 
+        // Prevent Huawei HG630 V2 error 40108035 when deleting the last MAC while filter is enabled
+        if config.macFilters.isEmpty {
+            config.macAddressControlEnabled = false
+        }
+
         isUpdatingFilter = true
         defer { isUpdatingFilter = false }
 
@@ -470,8 +481,9 @@ final class RouterDashboardViewModel: ObservableObject {
         }
 
         var updatedConfig = basicConfig(for: slot)
+        let upperLimit = max(32, updatedConfig.maxConnectedDevices)
         updatedConfig.ssid = trimmedSSID
-        updatedConfig.maxConnectedDevices = min(max(maxConnectedDevices, 1), 32)
+        updatedConfig.maxConnectedDevices = min(max(maxConnectedDevices, 1), upperLimit)
         if updatePassword {
             updatedConfig.password = password
             updatedConfig.isPasswordMasked = false

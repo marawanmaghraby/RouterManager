@@ -96,7 +96,7 @@ struct BlockedView: View {
                         }
                     }
                 } footer: {
-                    Text("Tapping Unblock removes only that MAC address and keeps Blacklist mode enabled so all other blocked devices remain blocked.")
+                    Text("Tapping Unblock removes only that MAC address and keeps Blacklist active while other devices remain blocked. Unblocking the last device automatically disables MAC filtering as required by the router.")
                 }
 
                 // Collapsible Router Filter Debug Log
@@ -194,6 +194,12 @@ struct BlockedView: View {
 
     private var statusSummaryRow: some View {
         let mode = currentConfig.mode
+        let slotLabel: String = {
+            if let name = currentConfig.ssidName, !name.isEmpty {
+                return "\(selectedSlot.displayName) (\(name))"
+            }
+            return selectedSlot.displayName
+        }()
         let icon: String
         let tint: Color
         let title: String
@@ -203,17 +209,17 @@ struct BlockedView: View {
         case .blacklist:
             icon = "hand.raised.fill"
             tint = .red
-            title = "\(selectedSlot.displayName): Blacklist Active"
+            title = "\(slotLabel): Blacklist Active"
             detail = "\(currentConfig.macFilters.count) device\(currentConfig.macFilters.count == 1 ? "" : "s") currently blocked on this SSID."
         case .allowAll:
             icon = "info.circle.fill"
             tint = .orange
-            title = "\(selectedSlot.displayName): Filter Currently Off (Allow All)"
-            detail = "Tapping Unblock will remove the selected MAC and keep Blacklist mode enabled."
+            title = "\(slotLabel): Filter Currently Off (Allow All)"
+            detail = "No devices are actively blocked on this SSID. Block any device from Devices or tap + to add a MAC."
         case .whitelist:
             icon = "exclamationmark.shield.fill"
             tint = .purple
-            title = "\(selectedSlot.displayName): Whitelist Mode Active"
+            title = "\(slotLabel): Whitelist Mode Active"
             detail = "Entries below are currently treated as Allowed (Whitelist). Switch policy in Access Control or tap Unblock to switch back to Blacklist."
         }
 

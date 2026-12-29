@@ -367,6 +367,7 @@ actor HuaweiRouterAPI {
 
             let extracted = extractMACFilters(from: raw)
             let deduplicated = deduplicateMACFilters(extracted.entries)
+            let ssidName = raw.value(forCaseInsensitiveKey: "SSID")?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines)
 
             result[slot] = WLANFilterConfig(
                 id: resolvedID,
@@ -374,6 +375,7 @@ actor HuaweiRouterAPI {
                 macAddressControlEnabled: enabled,
                 macFilterPolicy: policyValue,
                 macFilters: deduplicated,
+                ssidName: (ssidName?.isEmpty == false) ? ssidName : nil,
                 macFiltersFieldKey: extracted.containerKey,
                 macEntryFieldKey: extracted.entryKey,
                 rawFields: raw
@@ -500,7 +502,8 @@ actor HuaweiRouterAPI {
             }
 
             probeLog.append("\(path) → HTTP \(httpResponse.statusCode) ✓ (\(rawObjects.count) SSIDs)")
-            diagnostics.wlanBasicGetRaw = "GET \(path) (HTTP \(httpResponse.statusCode))\n\(String(rawText.prefix(2500)))"
+            let redactedJSON = formatRedactedPrettyJSON(rawObjects)
+            diagnostics.wlanBasicGetRaw = "GET \(path) (HTTP \(httpResponse.statusCode))\n\(redactedJSON)"
 
             let configs = parseWLANBasicObjects(rawObjects, endpointPath: path)
             return (path, configs)
@@ -590,7 +593,19 @@ actor HuaweiRouterAPI {
 
         let ssidCandidateKeys = ["SSID", "WifiSsid", "SsidName", "Name"]
         let passwordCandidateKeys = ["PreSharedKey", "KeyPassphrase", "WPAPreSharedKey", "X_PreSharedKey", "WifiWpaKey", "WifiAuthKey", "Password"]
-        let maxDevicesCandidateKeys = ["MaxAssociateNum", "X_MaxUserNum", "AssociateDeviceNum", "MaxUserNum", "WifiMaxAssoc", "MaxStaNum"]
+        let maxDevicesCandidateKeys = [
+            "MaxAssociateNum",
+            "AssociateDeviceNum",
+            "MaxStaNum",
+            "MaxUserNum",
+            "X_MaxUserNum",
+            "MaxClientNum",
+            "MaxDeviceNum",
+            "MaxAssociatedDevices",
+            "WifiMaxAssoc",
+            "X_AssociateDeviceNum",
+            "TotalAssociations"
+        ]
 
         for (index, raw) in rawObjects.enumerated() {
             let rawID = raw.firstValue(forCaseInsensitiveKeys: ["ID", "id"])?.value.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -617,29 +632,101 @@ actor HuaweiRouterAPI {
             let rawPassword = extractPasswordString(from: passwordMatch?.value)
             let masked = rawPassword.isEmpty || rawPassword == "********" || rawPassword.allSatisfy { $0 == "*" }
 
-            // Extract max connected devices (preferring MaxAssociateNum over AssociateDeviceNum if both exist)
-            let maxMatch = raw.firstValue(forCaseInsensitiveKeys: maxDevicesCandidateKeys)
-            let detectedMaxKey = maxMatch?.key ?? "MaxAssociateNum"
-            let rawMaxValue = maxMatch?.value.intValue ?? 32
-            let clampedMax = min(max(rawMaxValue > 0 ? rawMaxValue : 32, 1), 32)
+            // Extract max connected devices directly from router JSON (exact key list + fuzzy fallback)
+            let resolvedMax = detectMaxConnectedDevices(from: raw, candidateKeys: maxDevicesCandidateKeys)
 
             result[slot] = WLANBasicConfig(
                 id: resolvedID,
                 ssid: ssid,
                 password: masked ? "" : rawPassword,
                 isPasswordMasked: masked,
-                maxConnectedDevices: clampedMax,
+                maxConnectedDevices: resolvedMax.value,
                 isEnabled: isEnabled,
                 frequencyBand: frequencyBand,
                 beaconType: beaconType,
                 passwordFieldKey: detectedPasswordKey,
-                maxDevicesFieldKey: detectedMaxKey,
+                maxDevicesFieldKey: resolvedMax.key,
+                maxDevicesFieldFound: resolvedMax.found,
                 rawFields: raw,
                 endpointPath: endpointPath
             )
         }
 
         return result
+    }
+
+    private func detectMaxConnectedDevices(
+        from raw: [String: JSONValue],
+        candidateKeys: [String]
+    ) -> (key: String, value: Int, found: Bool) {
+        // 1. Check prioritized exact candidate keys (case-insensitive)
+        for candidate in candidateKeys {
+            if let match = raw.firstValue(forCaseInsensitiveKeys: [candidate]),
+               let intVal = match.value.intValue,
+               intVal > 0 {
+                return (match.key, max(1, intVal), true)
+            }
+        }
+
+        // 2. Fuzzy fallback scan for firmware-specific key names containing assoc/maxsta/maxuser/maxclient
+        let sortedKeys = raw.keys.sorted()
+        for key in sortedKeys {
+            let lower = key.lowercased()
+            let looksLikeLimit = lower.contains("assoc")
+                || lower.contains("maxuser")
+                || lower.contains("maxsta")
+                || lower.contains("maxclient")
+                || lower.contains("maxdev")
+                || (lower.contains("max") && lower.contains("num"))
+            if looksLikeLimit,
+               let intVal = raw[key]?.intValue,
+               intVal >= 1 && intVal <= 128 {
+                return (key, intVal, true)
+            }
+        }
+
+        return ("AssociateDeviceNum", 32, false)
+    }
+
+    private func formatRedactedPrettyJSON(_ rawObjects: [[String: JSONValue]]) -> String {
+        let redactedObjects = rawObjects.map { redactSensitiveFields(in: $0) }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        if let data = try? encoder.encode(redactedObjects),
+           let str = String(data: data, encoding: .utf8) {
+            return String(str.prefix(4000))
+        }
+        return "<unable to format diagnostics JSON>"
+    }
+
+    private func redactSensitiveFields(in dict: [String: JSONValue]) -> [String: JSONValue] {
+        var copy: [String: JSONValue] = [:]
+        for (key, value) in dict {
+            let lower = key.lowercased()
+            let isSecret = lower.contains("password")
+                || lower.contains("passphrase")
+                || lower.contains("presharedkey")
+                || lower.contains("wpakey")
+                || lower.contains("authkey")
+                || lower.contains("wepkey")
+                || lower == "key1" || lower == "key2" || lower == "key3" || lower == "key4"
+
+            if isSecret {
+                copy[key] = .string("[REDACTED]")
+            } else if case .object(let nested) = value {
+                copy[key] = .object(redactSensitiveFields(in: nested))
+            } else if case .array(let arr) = value {
+                copy[key] = .array(arr.map { item in
+                    if case .object(let nested) = item {
+                        return .object(redactSensitiveFields(in: nested))
+                    }
+                    return item
+                })
+            } else {
+                copy[key] = value
+            }
+        }
+        return copy
     }
 
     private func extractPasswordString(from value: JSONValue?) -> String {
@@ -663,7 +750,9 @@ actor HuaweiRouterAPI {
     }
 
     private func extractMACFilters(from raw: [String: JSONValue]) -> (entries: [MACFilterEntry], containerKey: String, entryKey: String) {
+        // HG630 V2 GET /api/ntwk/wlanfilterone returns `MACAddresses`, while POST expects `MacFilters`
         let containerKeys = [
+            "MACAddresses",
             "MacFilters",
             "MACFilters",
             "MacFilterList",
@@ -685,7 +774,7 @@ actor HuaweiRouterAPI {
             "Value"
         ]
 
-        var detectedContainerKey = "MacFilters"
+        var detectedContainerKey = "MACAddresses"
         var detectedEntryKey = "MACAddress"
         var parsedEntries: [MACFilterEntry] = []
 
@@ -705,7 +794,6 @@ actor HuaweiRouterAPI {
                             detectedEntryKey = match.key
                             parsedEntries.append(MACFilterEntry(macAddress: mac))
                         } else {
-                            // Ultimate fallback: scan every string property in object for a valid MAC
                             for (key, val) in dict {
                                 if let str = val.stringValue, let mac = MACAddressAnalyzer.normalize(str) {
                                     detectedEntryKey = key
@@ -741,7 +829,6 @@ actor HuaweiRouterAPI {
             detectedContainerKey = containerMatch.key
             parseValue(containerMatch.value)
         } else {
-            // Fallback: scan any array field in the SSID object that contains MAC addresses
             for (key, val) in raw {
                 if case .array = val {
                     parseValue(val)
@@ -807,7 +894,7 @@ actor HuaweiRouterAPI {
 
         let cleanData = HuaweiJSONSanitizer.sanitize(data)
         let rawText = String(data: cleanData, encoding: .utf8) ?? "<binary \(cleanData.count) bytes>"
-        diagnostics.wlanBasicPostRaw = "POST \(path) (HTTP \(httpResponse.statusCode))\n\(String(rawText.prefix(1500)))"
+        diagnostics.wlanBasicPostRaw = "POST \(path) (HTTP \(httpResponse.statusCode))\nSent SSID=\(config.ssid), \(config.maxDevicesFieldKey)=\(config.maxConnectedDevices), updatePassword=\(updatePassword)\nResponse: \(String(rawText.prefix(1500)))"
 
         if httpResponse.statusCode >= 400 {
             throw RouterError.serverError("POST \(path) failed — HTTP \(httpResponse.statusCode): \(rawText)")
@@ -830,6 +917,8 @@ actor HuaweiRouterAPI {
             }
 
             try validateGenericAPIResponse(decoded, rawBody: rawText, statusCode: httpResponse.statusCode)
+        } else {
+            try validatePlainTextErrorIfPresent(rawText, statusCode: httpResponse.statusCode)
         }
     }
 
@@ -839,20 +928,18 @@ actor HuaweiRouterAPI {
         currentCSRF = csrf
 
         let normalizedFilters = deduplicateMACFilters(config.macFilters)
-        let entryKey = config.macEntryFieldKey.isEmpty ? "MACAddress" : config.macEntryFieldKey
-        let filtersKey = config.macFiltersFieldKey.isEmpty ? "MacFilters" : config.macFiltersFieldKey
-
         let filterArrayJSON: [JSONValue] = normalizedFilters.map { entry in
-            .object([entryKey: .string(entry.macAddress)])
+            .object(["MACAddress": .string(entry.macAddress)])
         }
 
-        // Preserve exact required HG630 V2 fields (plus any extra sibling fields returned in GET)
-        var dataPayload = config.rawFields
-        dataPayload["ID"] = .string(config.id)
-        dataPayload["FrequencyBand"] = .string(config.frequencyBand.isEmpty ? "2.4GHz" : config.frequencyBand)
-        dataPayload["MACAddressControlEnabled"] = .bool(config.macAddressControlEnabled)
-        dataPayload["MacFilterPolicy"] = .int(config.macFilterPolicy)
-        dataPayload[filtersKey] = .array(filterArrayJSON)
+        // Huawei HG630 V2 GET returns `MACAddresses`, while POST requires `MacFilters`
+        let dataPayload: [String: JSONValue] = [
+            "ID": .string(config.id),
+            "FrequencyBand": .string(config.frequencyBand.isEmpty ? "2.4GHz" : config.frequencyBand),
+            "MACAddressControlEnabled": .bool(config.macAddressControlEnabled),
+            "MacFilterPolicy": .int(config.macFilterPolicy),
+            "MacFilters": .array(filterArrayJSON)
+        ]
 
         let payload = HuaweiDynamicPostRequest(
             csrf: HuaweiCSRFPayload(csrf),
@@ -869,7 +956,7 @@ actor HuaweiRouterAPI {
 
         let cleanData = HuaweiJSONSanitizer.sanitize(data)
         let rawText = String(data: cleanData, encoding: .utf8) ?? "<binary \(cleanData.count) bytes>"
-        diagnostics.wlanFilterPostRaw = "POST /api/ntwk/wlanfilterone (HTTP \(httpResponse.statusCode))\nSent \(normalizedFilters.count) MAC(s), enabled=\(config.macAddressControlEnabled), policy=\(config.macFilterPolicy)\nResponse: \(String(rawText.prefix(1200)))"
+        diagnostics.wlanFilterPostRaw = "POST /api/ntwk/wlanfilterone (HTTP \(httpResponse.statusCode))\nSent \(normalizedFilters.count) MAC(s) in MacFilters, enabled=\(config.macAddressControlEnabled), policy=\(config.macFilterPolicy)\nResponse: \(String(rawText.prefix(1200)))"
 
         if httpResponse.statusCode >= 400 {
             throw RouterError.serverError("HTTP \(httpResponse.statusCode): \(rawText)")
@@ -892,6 +979,23 @@ actor HuaweiRouterAPI {
             }
 
             try validateGenericAPIResponse(decoded, rawBody: rawText, statusCode: httpResponse.statusCode)
+        } else {
+            try validatePlainTextErrorIfPresent(rawText, statusCode: httpResponse.statusCode)
+        }
+    }
+
+    /// Catches plain-text Huawei router error responses such as `error: 40108035`.
+    private func validatePlainTextErrorIfPresent(_ rawText: String, statusCode: Int) throws {
+        let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lower = trimmed.lowercased()
+        if lower.hasPrefix("error") || lower.contains("error:") {
+            if lower.contains("csrf") {
+                throw RouterError.serverError("CSRF error (HTTP \(statusCode)): \(trimmed)")
+            }
+            if lower.contains("login") || lower.contains("session") {
+                throw RouterError.sessionExpired
+            }
+            throw RouterError.serverError("HTTP \(statusCode): \(trimmed)")
         }
     }
 

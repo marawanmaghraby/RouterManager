@@ -245,8 +245,9 @@ struct WiFiSettingsView: View {
 
                     // Max Connected Devices Section
                     Section {
+                        let maxUpperBound = max(32, currentConfig.maxConnectedDevices)
                         VStack(alignment: .leading, spacing: 12) {
-                            Stepper(value: $maxDevicesInput, in: 1...32) {
+                            Stepper(value: $maxDevicesInput, in: 1...maxUpperBound) {
                                 HStack {
                                     Label("Max Connected Devices", systemImage: "person.3.fill")
                                         .font(.body)
@@ -266,10 +267,10 @@ struct WiFiSettingsView: View {
                                         get: { Double(maxDevicesInput) },
                                         set: { maxDevicesInput = Int($0.rounded()) }
                                     ),
-                                    in: 1...32,
+                                    in: 1...Double(maxUpperBound),
                                     step: 1
                                 )
-                                Text("32")
+                                Text("\(maxUpperBound)")
                                     .font(.caption2.monospacedDigit())
                                     .foregroundStyle(.secondary)
                             }
@@ -278,7 +279,11 @@ struct WiFiSettingsView: View {
                     } header: {
                         Text("Client Limit")
                     } footer: {
-                        Text("Controls maximum simultaneous Wi-Fi clients allowed on \(selectedSlot.displayName) (router field: \(currentConfig.maxDevicesFieldKey)).")
+                        if currentConfig.maxDevicesFieldFound {
+                            Text("Fetched from router field `\(currentConfig.maxDevicesFieldKey)` = \(currentConfig.maxConnectedDevices) for \(selectedSlot.displayName).")
+                        } else {
+                            Text("Router did not return a recognized max-client key (using default \(currentConfig.maxDevicesFieldKey)). Open Diagnostics below to inspect the raw router JSON.")
+                        }
                     }
 
                     // Save Button Section
@@ -326,7 +331,9 @@ struct WiFiSettingsView: View {
                                     .font(.caption.monospaced())
                             }
                             LabeledContent("Max Devices Key") {
-                                Text(currentConfig.maxDevicesFieldKey)
+                                Text(currentConfig.maxDevicesFieldFound
+                                     ? "\(currentConfig.maxDevicesFieldKey) = \(currentConfig.maxConnectedDevices)"
+                                     : "Not found (fallback: \(currentConfig.maxDevicesFieldKey))")
                                     .font(.caption.monospaced())
                             }
                             LabeledContent("Preserved Raw Keys", value: "\(currentConfig.rawFields.count)")
@@ -345,7 +352,7 @@ struct WiFiSettingsView: View {
 
                             if !dashboardViewModel.diagnostics.wlanBasicGetRaw.isEmpty {
                                 VStack(alignment: .leading, spacing: 4) {
-                                    Text("Raw GET Response:")
+                                    Text("Raw GET JSON (Password Redacted):")
                                         .font(.caption.weight(.semibold))
                                         .foregroundStyle(.secondary)
                                     Text(dashboardViewModel.diagnostics.wlanBasicGetRaw)
@@ -372,7 +379,7 @@ struct WiFiSettingsView: View {
                                 let combined = [
                                     "Endpoint: \(d.wlanBasicEndpoint)",
                                     "Probe Log:\n\(d.probeLog)",
-                                    "GET:\n\(d.wlanBasicGetRaw)",
+                                    "GET (Password Redacted):\n\(d.wlanBasicGetRaw)",
                                     "POST:\n\(d.wlanBasicPostRaw)"
                                 ].joined(separator: "\n\n")
                                 UIPasteboard.general.string = combined
@@ -423,6 +430,11 @@ struct WiFiSettingsView: View {
                 dashboardViewModel.wifiSettingsError = nil
                 syncDraftFromRouter()
             }
+            .onChange(of: dashboardViewModel.wifiSettingsLoaded) { loaded in
+                if loaded {
+                    syncDraftFromRouter()
+                }
+            }
             .onChange(of: dashboardViewModel.wlanBasicConfigs) { _ in
                 if !hasUnsavedChanges {
                     syncDraftFromRouter()
@@ -463,6 +475,6 @@ struct WiFiSettingsView: View {
         let config = dashboardViewModel.basicConfig(for: selectedSlot)
         ssidInput = config.ssid
         passwordInput = config.isPasswordMasked ? "" : config.password
-        maxDevicesInput = min(max(config.maxConnectedDevices, 1), 32)
+        maxDevicesInput = max(1, config.maxConnectedDevices)
     }
 }
