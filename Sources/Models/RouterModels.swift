@@ -247,7 +247,7 @@ struct WLANFilterConfig: Hashable, Equatable, Sendable {
     var macAddressControlEnabled: Bool
     var macFilterPolicy: Int
     var macFilters: [MACFilterEntry]
-    /// Human-readable SSID name returned by `/api/ntwk/wlanfilterone` (e.g. "maghrabiy").
+    /// Human-readable SSID name returned by `/api/ntwk/wlanfilterone` (e.g. "HomeWiFi").
     var ssidName: String? = nil
     /// Exact container key detected from GET `/api/ntwk/wlanfilterone` (e.g. `"MACAddresses"`).
     var macFiltersFieldKey: String = "MACAddresses"
