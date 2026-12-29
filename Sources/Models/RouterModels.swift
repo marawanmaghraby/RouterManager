@@ -264,9 +264,24 @@ struct WLANFilterConfig: Hashable, Equatable, Sendable {
         AccessControlMode.from(enabled: macAddressControlEnabled, policy: macFilterPolicy)
     }
 
+    /// Active blocked MAC addresses: ONLY non-empty when Blacklist is enabled
+    /// (`MACAddressControlEnabled == true` and `MacFilterPolicy == 0`).
+    /// Huawei HG630 V2 may retain stale MACs in `MACAddresses` after filtering is turned off.
+    var activeBlockedFilters: [MACFilterEntry] {
+        guard macAddressControlEnabled && macFilterPolicy == 0 else {
+            return []
+        }
+        return macFilters
+    }
+
     func contains(mac: String) -> Bool {
         let normalized = MACAddressAnalyzer.normalize(mac) ?? mac.uppercased()
         return macFilters.contains { $0.macAddress.caseInsensitiveCompare(normalized) == .orderedSame }
+    }
+
+    func isActivelyBlocked(mac: String) -> Bool {
+        let normalized = MACAddressAnalyzer.normalize(mac) ?? mac.uppercased()
+        return activeBlockedFilters.contains { $0.macAddress.caseInsensitiveCompare(normalized) == .orderedSame }
     }
 
     static func empty(for slot: SSIDSlot) -> WLANFilterConfig {

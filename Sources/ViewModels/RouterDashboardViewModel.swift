@@ -69,13 +69,13 @@ final class RouterDashboardViewModel: ObservableObject {
 
     var blockedDevicesCount: Int {
         let deviceBlocked = devices.filter { isDeviceBlocked($0) }.count
-        let filterCount = currentFilterConfig.mode == .whitelist ? deviceBlocked : currentFilterConfig.macFilters.count
-        return max(deviceBlocked, filterCount)
+        let activeBlacklistCount = currentFilterConfig.activeBlockedFilters.count
+        return max(deviceBlocked, activeBlacklistCount)
     }
 
-    /// Total number of MAC addresses listed in the selected SSID's MacFilters array.
+    /// Total number of actively blocked MAC addresses (0 when MAC filtering is disabled or in Whitelist mode).
     var blockedTabBadgeCount: Int {
-        currentFilterConfig.macFilters.count
+        currentFilterConfig.activeBlockedFilters.count
     }
 
     var currentFilterConfig: WLANFilterConfig {
@@ -124,7 +124,7 @@ final class RouterDashboardViewModel: ObservableObject {
     }
 
     /// Resolves which SSID slot applies to a device.
-    /// If the device is offline and its MAC is found in SSID2's filter list (and not SSID1), targets SSID2.
+    /// If the device is offline and its MAC is actively blocked on SSID2 (and not SSID1), targets SSID2.
     func targetSSID(for device: RouterDevice) -> SSIDSlot {
         if device.connectionType == .wifiSSID2 {
             return .ssid2
@@ -133,24 +133,31 @@ final class RouterDashboardViewModel: ObservableObject {
             return .ssid1
         }
         if !device.macAddress.isEmpty {
-            let inSSID1 = filterConfig(for: .ssid1).contains(mac: device.macAddress)
-            let inSSID2 = filterConfig(for: .ssid2).contains(mac: device.macAddress)
-            if inSSID2 && !inSSID1 {
+            let blockedOnSSID1 = filterConfig(for: .ssid1).isActivelyBlocked(mac: device.macAddress)
+            let blockedOnSSID2 = filterConfig(for: .ssid2).isActivelyBlocked(mac: device.macAddress)
+            if blockedOnSSID2 && !blockedOnSSID1 {
                 return .ssid2
             }
         }
         return .ssid1
     }
 
-    /// Returns whether the device is blocked (or already present in Blacklist `MacFilters`).
+    /// A device is ONLY considered blocked when `MACAddressControlEnabled == true`:
+    /// - Blacklist (`MacFilterPolicy == 0`): blocked iff its MAC is in `MACAddresses`/`MacFilters`.
+    /// - Whitelist (`MacFilterPolicy == 1`): blocked iff its MAC is NOT in the whitelist.
+    /// - Disabled (`MACAddressControlEnabled == false`): NEVER blocked (even if router retained stale MACs).
     func isDeviceBlocked(_ device: RouterDevice) -> Bool {
         guard !device.macAddress.isEmpty else { return false }
         let slot = targetSSID(for: device)
         let config = filterConfig(for: slot)
 
+        guard config.macAddressControlEnabled else {
+            return false
+        }
+
         switch config.mode {
         case .allowAll:
-            return config.macFilterPolicy == 0 && config.contains(mac: device.macAddress)
+            return false
         case .blacklist:
             return config.contains(mac: device.macAddress)
         case .whitelist:
@@ -266,15 +273,16 @@ final class RouterDashboardViewModel: ObservableObject {
         do {
             try await api.updateWLANFilter(config)
             await api.setRecentlyUnblockedMAC(normalizedMAC)
+            // Update local UI state immediately so the unblocked device disappears from Blocked right away
             wlanFilters[slot] = config
             if clearedLastEntry {
-                showBanner("Unblocked last device on \(slot.displayName). Refreshing online devices...", style: .success)
+                showBanner("Unblocked last device on \(slot.displayName). Refreshing devices...", style: .success)
             } else {
                 showBanner("Unblocked \(normalizedMAC) on \(slot.displayName) (\(config.macFilters.count) still blocked). Refreshing...", style: .success)
             }
 
-            // Wait ~2.5s so Huawei HG630 V2 finishes applying Wi-Fi filter changes and the device reconnects
-            try? await Task.sleep(nanoseconds: 2_500_000_000)
+            // Wait ~2s for the router to finish applying changes, then fetch fresh wlanfilterone + HostInfo
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
             await refreshDevicesAndFiltersQuietly()
         } catch let routerError as RouterError {
             handle(routerError)
@@ -312,8 +320,8 @@ final class RouterDashboardViewModel: ObservableObject {
         let slot = targetSSID(for: device)
         let existingConfig = filterConfig(for: slot)
 
-        // If already in MacFilters under Blacklist (or AllowAll with policy 0), use direct unblock keeping Blacklist active
-        if existingConfig.mode != .whitelist && existingConfig.contains(mac: normalizedMAC) {
+        // Only treat as an active unblock when Blacklist is actually enabled (`MACAddressControlEnabled == true && policy == 0`)
+        if existingConfig.isActivelyBlocked(mac: normalizedMAC) {
             await unblockMAC(normalizedMAC, on: slot)
             return
         }
@@ -326,11 +334,10 @@ final class RouterDashboardViewModel: ObservableObject {
 
         switch config.mode {
         case .allowAll:
+            // Filtering was OFF: start a clean Blacklist with ONLY this device so stale router MACs are not re-blocked
             config.macAddressControlEnabled = true
             config.macFilterPolicy = 0
-            if !config.contains(mac: normalizedMAC) {
-                config.macFilters.append(MACFilterEntry(macAddress: normalizedMAC))
-            }
+            config.macFilters = [MACFilterEntry(macAddress: normalizedMAC)]
             message = "Blocked on \(slot.displayName) (Blacklist enabled)."
 
         case .blacklist:
@@ -356,7 +363,7 @@ final class RouterDashboardViewModel: ObservableObject {
             wlanFilters[slot] = config
             showBanner(message, style: .success)
 
-            try? await Task.sleep(nanoseconds: 450_000_000)
+            try? await Task.sleep(nanoseconds: 500_000_000)
             if let refreshed = try? await api.fetchWLANFilterConfigs() {
                 wlanFilters = refreshed
             }
@@ -386,7 +393,7 @@ final class RouterDashboardViewModel: ObservableObject {
             wlanFilters[slot] = config
             showBanner("\(slot.displayName) set to \(newMode.title).", style: .success)
 
-            try? await Task.sleep(nanoseconds: 450_000_000)
+            try? await Task.sleep(nanoseconds: 500_000_000)
             if let refreshed = try? await api.fetchWLANFilterConfigs() {
                 wlanFilters = refreshed
             }
@@ -405,14 +412,20 @@ final class RouterDashboardViewModel: ObservableObject {
         }
 
         var config = filterConfig(for: slot)
-        if config.contains(mac: normalized) {
-            throw RouterError.macAlreadyExists
-        }
-
-        config.macFilters.append(MACFilterEntry(macAddress: normalized))
-        if ensureBlacklistActive {
+        if ensureBlacklistActive && !config.macAddressControlEnabled {
+            // Blocking from the Blocked tab while filter is OFF starts a clean Blacklist without resurrecting stale entries
+            config.macFilters = [MACFilterEntry(macAddress: normalized)]
             config.macAddressControlEnabled = true
             config.macFilterPolicy = 0
+        } else {
+            if config.contains(mac: normalized) {
+                throw RouterError.macAlreadyExists
+            }
+            config.macFilters.append(MACFilterEntry(macAddress: normalized))
+            if ensureBlacklistActive {
+                config.macAddressControlEnabled = true
+                config.macFilterPolicy = 0
+            }
         }
 
         isUpdatingFilter = true

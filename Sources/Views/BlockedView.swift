@@ -18,6 +18,10 @@ struct BlockedView: View {
         dashboardViewModel.currentFilterConfig
     }
 
+    private var activeBlockedEntries: [MACFilterEntry] {
+        currentConfig.activeBlockedFilters
+    }
+
     var body: some View {
         NavigationStack {
             List {
@@ -39,7 +43,7 @@ struct BlockedView: View {
 
                 // Blocked MAC Addresses Section
                 Section {
-                    if dashboardViewModel.isLoading && currentConfig.macFilters.isEmpty {
+                    if dashboardViewModel.isLoading && activeBlockedEntries.isEmpty {
                         HStack(spacing: 12) {
                             ProgressView()
                             Text("Loading blocked devices...")
@@ -48,18 +52,18 @@ struct BlockedView: View {
                         }
                         .frame(maxWidth: .infinity, alignment: .center)
                         .padding(.vertical, 24)
-                    } else if currentConfig.macFilters.isEmpty {
+                    } else if activeBlockedEntries.isEmpty {
                         EmptyStateView(
                             systemImage: "checkmark.shield",
                             title: "No Blocked Devices",
-                            message: "There are currently no MAC addresses in the filter list for \(selectedSlot.displayName). You can block devices from the Devices tab or add a MAC manually.",
+                            message: emptyStateMessage,
                             actionTitle: "Block MAC Manually"
                         ) {
                             showingAddBlockSheet = true
                         }
                         .listRowBackground(Color.clear)
                     } else {
-                        ForEach(currentConfig.macFilters) { entry in
+                        ForEach(activeBlockedEntries) { entry in
                             let matchedDevice = dashboardViewModel.deviceMatching(mac: entry.macAddress)
                             BlockedDeviceRowView(
                                 entry: entry,
@@ -86,7 +90,7 @@ struct BlockedView: View {
                     }
                 } header: {
                     HStack {
-                        Text("Blocked Devices (\(currentConfig.macFilters.count))")
+                        Text("Blocked Devices (\(activeBlockedEntries.count))")
                         Spacer()
                         if let updated = dashboardViewModel.lastUpdated {
                             Text("Updated \(updated, style: .time)")
@@ -221,6 +225,17 @@ struct BlockedView: View {
         }
     }
 
+    private var emptyStateMessage: String {
+        switch currentConfig.mode {
+        case .allowAll:
+            return "MAC filtering is currently off for \(selectedSlot.displayName), so no devices are blocked. Block any device from the Devices tab or tap below to add a MAC."
+        case .whitelist:
+            return "\(selectedSlot.displayName) is currently in Whitelist mode. Manage allowed devices in the Access Control tab."
+        case .blacklist:
+            return "There are currently no blocked MAC addresses for \(selectedSlot.displayName). You can block devices from the Devices tab or add a MAC manually."
+        }
+    }
+
     private var statusSummaryRow: some View {
         let mode = currentConfig.mode
         let slotLabel: String = {
@@ -239,17 +254,17 @@ struct BlockedView: View {
             icon = "hand.raised.fill"
             tint = .red
             title = "\(slotLabel): Blacklist Active"
-            detail = "\(currentConfig.macFilters.count) device\(currentConfig.macFilters.count == 1 ? "" : "s") currently blocked on this SSID."
+            detail = "\(activeBlockedEntries.count) device\(activeBlockedEntries.count == 1 ? "" : "s") currently blocked on this SSID."
         case .allowAll:
-            icon = "info.circle.fill"
-            tint = .orange
-            title = "\(slotLabel): Filter Currently Off (Allow All)"
+            icon = "checkmark.shield.fill"
+            tint = .green
+            title = "\(slotLabel): Filter Off (Allow All)"
             detail = "No devices are actively blocked on this SSID. Block any device from Devices or tap + to add a MAC."
         case .whitelist:
             icon = "exclamationmark.shield.fill"
             tint = .purple
             title = "\(slotLabel): Whitelist Mode Active"
-            detail = "Entries below are currently treated as Allowed (Whitelist). Switch policy in Access Control or tap Unblock to switch back to Blacklist."
+            detail = "Whitelist mode is active (Allow Only). Manage allowed devices in the Access Control tab."
         }
 
         return HStack(alignment: .top, spacing: 12) {

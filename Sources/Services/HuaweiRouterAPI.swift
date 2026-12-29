@@ -118,6 +118,7 @@ actor HuaweiRouterAPI {
     private var sessionCookieHeader: String?
     private var discoveredWLANBasicPath: String?
     private var hostInfoSupportsCacheBuster: Bool = true
+    private var filterSupportsCacheBuster: Bool = true
     private var activeCredentials: (routerIP: String, username: String, password: String)?
     private var recentlyUnblockedMAC: String?
     private var diagnostics = RouterDiagnostics.empty
@@ -382,11 +383,40 @@ actor HuaweiRouterAPI {
     }
 
     private func fetchWLANFilterConfigsOnce() async throws -> [SSIDSlot: WLANFilterConfig] {
-        let (data, httpResponse) = try await performGET(
-            path: "/api/ntwk/wlanfilterone",
-            isXHR: true,
-            refererPath: "/html/advance.html"
-        )
+        let data: Data
+        let httpResponse: HTTPURLResponse
+
+        if filterSupportsCacheBuster {
+            let cacheBusterPath = "/api/ntwk/wlanfilterone?_=\(Int64(Date().timeIntervalSince1970 * 1000))"
+            let (bustData, bustResponse) = try await performGET(
+                path: cacheBusterPath,
+                isXHR: true,
+                refererPath: "/html/advance.html"
+            )
+            if bustResponse.statusCode == 404 {
+                let (plainData, plainResponse) = try await performGET(
+                    path: "/api/ntwk/wlanfilterone",
+                    isXHR: true,
+                    refererPath: "/html/advance.html"
+                )
+                if plainResponse.statusCode == 200 {
+                    filterSupportsCacheBuster = false
+                }
+                data = plainData
+                httpResponse = plainResponse
+            } else {
+                data = bustData
+                httpResponse = bustResponse
+            }
+        } else {
+            let result = try await performGET(
+                path: "/api/ntwk/wlanfilterone",
+                isXHR: true,
+                refererPath: "/html/advance.html"
+            )
+            data = result.0
+            httpResponse = result.1
+        }
 
         if httpResponse.statusCode == 404 {
             throw RouterError.sessionExpired

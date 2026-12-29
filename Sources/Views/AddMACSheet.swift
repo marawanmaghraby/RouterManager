@@ -29,7 +29,11 @@ struct AddMACSheet: View {
 
     private var availableKnownDevices: [RouterDevice] {
         dashboardViewModel.devices.filter { device in
-            !device.macAddress.isEmpty && !existingConfig.contains(mac: device.macAddress)
+            guard !device.macAddress.isEmpty else { return false }
+            if ensureBlacklistActive {
+                return !existingConfig.isActivelyBlocked(mac: device.macAddress)
+            }
+            return !existingConfig.contains(mac: device.macAddress)
         }
     }
 
