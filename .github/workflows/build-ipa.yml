@@ -1,0 +1,66 @@
+name: Build Unsigned iOS IPA
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+jobs:
+  build-ipa:
+    name: Build RouterManager.ipa
+    runs-on: macos-15-intel
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Verify Xcode Environment
+        run: |
+          xcodebuild -version
+          swift --version
+
+      - name: Install XcodeGen
+        run: |
+          brew install xcodegen
+          xcodegen --version
+
+      - name: Generate Xcode Project
+        run: |
+          xcodegen generate
+
+      - name: Build Unsigned iOS App
+        run: |
+          xcodebuild \
+            -project RouterManager.xcodeproj \
+            -scheme RouterManager \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            clean build
+
+      - name: Package Unsigned IPA
+        run: |
+          APP_PATH="build/Build/Products/Release-iphoneos/RouterManager.app"
+          if [ ! -d "$APP_PATH" ]; then
+            echo "Error: Expected .app bundle not found at $APP_PATH"
+            find build -maxdepth 4
+            exit 1
+          fi
+
+          rm -rf Payload RouterManager.ipa
+          mkdir -p Payload
+          cp -R "$APP_PATH" Payload/
+          zip -r -y RouterManager.ipa Payload
+          ls -lh RouterManager.ipa
+
+      - name: Upload RouterManager.ipa Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: RouterManager-IPA
+          path: RouterManager.ipa
+          if-no-files-found: error

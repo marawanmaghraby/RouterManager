@@ -1,0 +1,18 @@
+# Generated Xcode project (created by XcodeGen)
+*.xcodeproj/
+*.xcworkspace/
+xcuserdata/
+
+# Build outputs & IPA artifacts
+build/
+DerivedData/
+Payload/
+*.ipa
+*.dSYM.zip
+*.dSYM
+
+# macOS / IDE
+.DS_Store
+.swiftpm/
+*.swp
+*~
