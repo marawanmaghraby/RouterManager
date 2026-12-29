@@ -8,6 +8,8 @@ struct DevicesView: View {
 
     @State private var editingTarget: DeviceNicknameTarget?
     @State private var showingSignOutConfirmation: Bool = false
+    @State private var showHostDiagnostics: Bool = false
+    @State private var copiedDiagnostics: Bool = false
 
     private var displayedDevices: [RouterDevice] {
         dashboardViewModel.filteredDevices(using: nicknameStore)
@@ -109,6 +111,55 @@ struct DevicesView: View {
                                 .textCase(nil)
                         }
                     }
+                }
+
+                // Collapsible HostInfo Diagnostics
+                Section {
+                    DisclosureGroup("HostInfo Diagnostics", isExpanded: $showHostDiagnostics) {
+                        if !dashboardViewModel.diagnostics.hostInfoSummary.isEmpty {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("HostInfo Status:")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.secondary)
+                                Text(dashboardViewModel.diagnostics.hostInfoSummary)
+                                    .font(.caption2.monospaced())
+                                    .textSelection(.enabled)
+                            }
+                            .padding(.vertical, 2)
+                        }
+
+                        if !dashboardViewModel.diagnostics.recentlyUnblockedMAC.isEmpty {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("Recently Unblocked MAC (\(dashboardViewModel.diagnostics.recentlyUnblockedMAC)):")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.secondary)
+                                Text(dashboardViewModel.diagnostics.recentlyUnblockedHostRaw.isEmpty
+                                     ? "Waiting for HostInfo refresh..."
+                                     : dashboardViewModel.diagnostics.recentlyUnblockedHostRaw)
+                                    .font(.caption2.monospaced())
+                                    .textSelection(.enabled)
+                            }
+                            .padding(.vertical, 2)
+                        }
+
+                        Button {
+                            let d = dashboardViewModel.diagnostics
+                            let combined = [
+                                "HostInfo Summary:\n\(d.hostInfoSummary)",
+                                "Recently Unblocked MAC: \(d.recentlyUnblockedMAC.isEmpty ? "None" : d.recentlyUnblockedMAC)",
+                                "Unblocked HostInfo Raw:\n\(d.recentlyUnblockedHostRaw.isEmpty ? "N/A" : d.recentlyUnblockedHostRaw)"
+                            ].joined(separator: "\n\n")
+                            UIPasteboard.general.string = combined
+                            copiedDiagnostics = true
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                                copiedDiagnostics = false
+                            }
+                        } label: {
+                            Label(copiedDiagnostics ? "Copied HostInfo Diagnostics" : "Copy HostInfo Diagnostics", systemImage: copiedDiagnostics ? "checkmark" : "doc.on.doc")
+                                .font(.subheadline)
+                        }
+                    }
+                    .font(.subheadline)
                 }
             }
             .listStyle(.insetGrouped)

@@ -176,10 +176,9 @@ final class RouterDashboardViewModel: ObservableObject {
         errorMessage = nil
 
         do {
-            async let fetchedDevices = api.fetchConnectedDevices()
-            async let fetchedFilters = api.fetchWLANFilterConfigs()
-
-            let (newDevices, newFilters) = try await (fetchedDevices, fetchedFilters)
+            // Sequential requests avoid SessionID_R3 race conditions on Huawei HG630 V2 during auto re-auth
+            let newDevices = try await api.fetchConnectedDevices()
+            let newFilters = try await api.fetchWLANFilterConfigs()
             devices = newDevices
             wlanFilters = newFilters
             lastUpdated = Date()
@@ -266,18 +265,17 @@ final class RouterDashboardViewModel: ObservableObject {
 
         do {
             try await api.updateWLANFilter(config)
+            await api.setRecentlyUnblockedMAC(normalizedMAC)
             wlanFilters[slot] = config
             if clearedLastEntry {
-                showBanner("Unblocked last device on \(slot.displayName) (MAC filter auto-disabled).", style: .success)
+                showBanner("Unblocked last device on \(slot.displayName). Refreshing online devices...", style: .success)
             } else {
-                showBanner("Unblocked \(normalizedMAC) on \(slot.displayName) (\(config.macFilters.count) still blocked).", style: .success)
+                showBanner("Unblocked \(normalizedMAC) on \(slot.displayName) (\(config.macFilters.count) still blocked). Refreshing...", style: .success)
             }
 
-            // Brief delay so Huawei HG630 V2 commits the updated filter list before re-reading
-            try? await Task.sleep(nanoseconds: 450_000_000)
-            if let refreshed = try? await api.fetchWLANFilterConfigs() {
-                wlanFilters = refreshed
-            }
+            // Wait ~2.5s so Huawei HG630 V2 finishes applying Wi-Fi filter changes and the device reconnects
+            try? await Task.sleep(nanoseconds: 2_500_000_000)
+            await refreshDevicesAndFiltersQuietly()
         } catch let routerError as RouterError {
             handle(routerError)
         } catch {
@@ -285,6 +283,22 @@ final class RouterDashboardViewModel: ObservableObject {
         }
 
         await syncDiagnostics()
+    }
+
+    private func refreshDevicesAndFiltersQuietly() async {
+        do {
+            let newFilters = try await api.fetchWLANFilterConfigs()
+            wlanFilters = newFilters
+            let newDevices = try await api.fetchConnectedDevices()
+            devices = newDevices
+            lastUpdated = Date()
+        } catch let routerError as RouterError {
+            if routerError == .sessionExpired {
+                onSessionExpired?()
+            }
+        } catch {
+            // Keep optimistic state on transient Wi-Fi reconnect hiccup; user can pull-to-refresh
+        }
     }
 
     // MARK: - Quick Block / Unblock from Devices Tab
@@ -441,13 +455,12 @@ final class RouterDashboardViewModel: ObservableObject {
 
         do {
             try await api.updateWLANFilter(config)
+            await api.setRecentlyUnblockedMAC(normalized)
             wlanFilters[slot] = config
-            showBanner("Removed \(normalized) from \(slot.displayName).", style: .success)
+            showBanner("Removed \(normalized) from \(slot.displayName). Refreshing devices...", style: .success)
 
-            try? await Task.sleep(nanoseconds: 450_000_000)
-            if let refreshed = try? await api.fetchWLANFilterConfigs() {
-                wlanFilters = refreshed
-            }
+            try? await Task.sleep(nanoseconds: 2_500_000_000)
+            await refreshDevicesAndFiltersQuietly()
         } catch let routerError as RouterError {
             handle(routerError)
         } catch {

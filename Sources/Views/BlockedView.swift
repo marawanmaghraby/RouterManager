@@ -135,10 +135,39 @@ struct BlockedView: View {
                             .padding(.vertical, 2)
                         }
 
+                        if !dashboardViewModel.diagnostics.hostInfoSummary.isEmpty {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("HostInfo Status:")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.secondary)
+                                Text(dashboardViewModel.diagnostics.hostInfoSummary)
+                                    .font(.caption2.monospaced())
+                                    .textSelection(.enabled)
+                            }
+                            .padding(.vertical, 2)
+                        }
+
+                        if !dashboardViewModel.diagnostics.recentlyUnblockedMAC.isEmpty {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("Unblocked MAC in HostInfo (\(dashboardViewModel.diagnostics.recentlyUnblockedMAC)):")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.secondary)
+                                Text(dashboardViewModel.diagnostics.recentlyUnblockedHostRaw.isEmpty
+                                     ? "Waiting for HostInfo refresh..."
+                                     : dashboardViewModel.diagnostics.recentlyUnblockedHostRaw)
+                                    .font(.caption2.monospaced())
+                                    .textSelection(.enabled)
+                            }
+                            .padding(.vertical, 2)
+                        }
+
                         Button {
+                            let d = dashboardViewModel.diagnostics
                             let combined = [
-                                "GET /api/ntwk/wlanfilterone:\n\(dashboardViewModel.diagnostics.wlanFilterGetRaw)",
-                                "POST /api/ntwk/wlanfilterone:\n\(dashboardViewModel.diagnostics.wlanFilterPostRaw)"
+                                "GET /api/ntwk/wlanfilterone:\n\(d.wlanFilterGetRaw)",
+                                "POST /api/ntwk/wlanfilterone:\n\(d.wlanFilterPostRaw)",
+                                "HostInfo Summary:\n\(d.hostInfoSummary)",
+                                "Unblocked MAC (\(d.recentlyUnblockedMAC)) in HostInfo:\n\(d.recentlyUnblockedHostRaw)"
                             ].joined(separator: "\n\n")
                             UIPasteboard.general.string = combined
                             copiedDebug = true
@@ -146,7 +175,7 @@ struct BlockedView: View {
                                 copiedDebug = false
                             }
                         } label: {
-                            Label(copiedDebug ? "Copied Debug Info" : "Copy Filter Debug Info", systemImage: copiedDebug ? "checkmark" : "doc.on.doc")
+                            Label(copiedDebug ? "Copied Debug Info" : "Copy Filter & HostInfo Debug", systemImage: copiedDebug ? "checkmark" : "doc.on.doc")
                                 .font(.subheadline)
                         }
                     }

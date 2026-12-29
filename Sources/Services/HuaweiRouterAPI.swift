@@ -8,6 +8,9 @@ struct RouterDiagnostics: Equatable, Sendable {
     var wlanFilterPostRaw: String
     var wlanBasicGetRaw: String
     var wlanBasicPostRaw: String
+    var hostInfoSummary: String
+    var recentlyUnblockedMAC: String
+    var recentlyUnblockedHostRaw: String
     var hostInfoSampleRaw: String
     var probeLog: String
 
@@ -17,6 +20,9 @@ struct RouterDiagnostics: Equatable, Sendable {
         wlanFilterPostRaw: "",
         wlanBasicGetRaw: "",
         wlanBasicPostRaw: "",
+        hostInfoSummary: "",
+        recentlyUnblockedMAC: "",
+        recentlyUnblockedHostRaw: "",
         hostInfoSampleRaw: "",
         probeLog: ""
     )
@@ -111,12 +117,16 @@ actor HuaweiRouterAPI {
     private var currentCSRF: CSRFTokens?
     private var sessionCookieHeader: String?
     private var discoveredWLANBasicPath: String?
+    private var hostInfoSupportsCacheBuster: Bool = true
+    private var activeCredentials: (routerIP: String, username: String, password: String)?
+    private var recentlyUnblockedMAC: String?
     private var diagnostics = RouterDiagnostics.empty
 
     init() {
         let delegate = RouterSessionDelegate(trustedHost: "192.168.1.1")
 
         let config = URLSessionConfiguration.ephemeral
+        config.urlCache = nil
         config.httpShouldSetCookies = true
         config.httpCookieAcceptPolicy = .always
         config.timeoutIntervalForRequest = 15
@@ -139,68 +149,26 @@ actor HuaweiRouterAPI {
         routerHost
     }
 
+    func setRecentlyUnblockedMAC(_ mac: String?) {
+        let normalized = mac.flatMap { MACAddressAnalyzer.normalize($0) }
+        recentlyUnblockedMAC = normalized
+        diagnostics.recentlyUnblockedMAC = normalized ?? ""
+    }
+
     func getDiagnostics() -> RouterDiagnostics {
         diagnostics
     }
 
     func login(routerIP: String, username: String, password: String) async throws {
-        let sanitizedHost = try normalizeRouterHost(routerIP)
-        routerHost = sanitizedHost
-        sessionDelegate.trustedHost = sanitizedHost
-
-        clearSessionState()
-
-        // Step 1: GET https://<router>/ to capture SessionID_R3 cookie and initial CSRF tokens
-        let csrf = try await fetchInitialSessionAndCSRF()
-        currentCSRF = csrf
-
-        // Step 2: Compute Huawei HG630 V2 login hash
-        let hashedPassword = CryptoHelper.huaweiLoginPasswordHash(
-            username: username,
-            password: password,
-            csrfParam: csrf.param,
-            csrfToken: csrf.token
-        )
-
-        let payload = HuaweiLoginRequest(
-            csrf: HuaweiCSRFPayload(csrf),
-            data: HuaweiLoginRequest.DataBody(
-                UserName: username,
-                Password: hashedPassword
-            )
-        )
-
-        // Step 3: POST /api/system/user_login
-        let (data, httpResponse) = try await performPOST(
-            path: "/api/system/user_login",
-            body: payload,
-            refererPath: "/"
-        )
-
-        if let headerCSRF = HuaweiJSONSanitizer.extractCSRFTokens(fromHeaders: httpResponse.allHeaderFields) {
-            currentCSRF = headerCSRF
-        }
-
-        let cleanData = HuaweiJSONSanitizer.sanitize(data)
-        guard let decoded = try? JSONDecoder().decode(HuaweiGenericResponseDTO.self, from: cleanData) else {
-            let preview = String(data: cleanData, encoding: .utf8) ?? "non-UTF8 body"
-            throw RouterError.invalidResponse(String(preview.prefix(160)))
-        }
-
-        if let param = decoded.csrf_param, let token = decoded.csrf_token, !param.isEmpty, !token.isEmpty {
-            currentCSRF = CSRFTokens(param: param, token: token)
-        }
-
-        try validateLoginResponse(decoded)
-
-        if let refreshedCSRF = try? await fetchAdvancePageCSRF() {
-            currentCSRF = refreshedCSRF
-        }
+        try await performLogin(routerIP: routerIP, username: username, password: password, preserveDiagnostics: false)
+        activeCredentials = (routerIP, username, password)
     }
 
     func logout() async {
         defer {
-            clearSessionState()
+            activeCredentials = nil
+            recentlyUnblockedMAC = nil
+            clearSessionState(preserveDiagnostics: false)
         }
 
         guard let csrf = (try? await fetchAdvancePageCSRF()) ?? currentCSRF else {
@@ -221,12 +189,61 @@ actor HuaweiRouterAPI {
     // MARK: - Connected Devices (/api/system/HostInfo)
 
     func fetchConnectedDevices() async throws -> [RouterDevice] {
-        let (data, httpResponse) = try await performGET(
-            path: "/api/system/HostInfo",
-            isXHR: true,
-            refererPath: "/html/advance.html"
-        )
+        try await withAutoReauth {
+            try await fetchConnectedDevicesOnce()
+        }
+    }
 
+    private func fetchConnectedDevicesOnce() async throws -> [RouterDevice] {
+        var usedPath = "/api/system/HostInfo"
+        let data: Data
+        let httpResponse: HTTPURLResponse
+
+        if hostInfoSupportsCacheBuster {
+            let cacheBusterPath = "/api/system/HostInfo?_=\(Int64(Date().timeIntervalSince1970 * 1000))"
+            let (bustData, bustResponse) = try await performGET(
+                path: cacheBusterPath,
+                isXHR: true,
+                refererPath: "/html/advance.html"
+            )
+
+            if bustResponse.statusCode == 404 {
+                // Check whether Huawei rejected the query string OR whether the session expired
+                let (plainData, plainResponse) = try await performGET(
+                    path: "/api/system/HostInfo",
+                    isXHR: true,
+                    refererPath: "/html/advance.html"
+                )
+                if plainResponse.statusCode == 200 {
+                    // Huawei rejects query params on HostInfo; disable cache-buster param for future calls
+                    hostInfoSupportsCacheBuster = false
+                    usedPath = "/api/system/HostInfo"
+                    data = plainData
+                    httpResponse = plainResponse
+                } else {
+                    // Plain HostInfo also returned 404/401/403 -> Huawei expired session!
+                    data = plainData
+                    httpResponse = plainResponse
+                }
+            } else {
+                usedPath = cacheBusterPath
+                data = bustData
+                httpResponse = bustResponse
+            }
+        } else {
+            let result = try await performGET(
+                path: "/api/system/HostInfo",
+                isXHR: true,
+                refererPath: "/html/advance.html"
+            )
+            data = result.0
+            httpResponse = result.1
+        }
+
+        // Huawei HG630 V2 returns HTTP 404 with empty body on /api/system/HostInfo when SessionID_R3 expires
+        if httpResponse.statusCode == 404 {
+            throw RouterError.sessionExpired
+        }
         try ensureAuthenticatedResponse(data: data, response: httpResponse)
 
         let cleanData = HuaweiJSONSanitizer.sanitize(data)
@@ -239,6 +256,19 @@ actor HuaweiRouterAPI {
             statusCode: httpResponse.statusCode,
             endpointLabel: "/api/system/HostInfo"
         )
+
+        // Capture raw HostInfo JSON for the most recently unblocked MAC (for diagnostics)
+        if let targetMAC = recentlyUnblockedMAC {
+            let matchingRaw = rawObjects.filter { obj in
+                let rawMAC = obj.firstValue(forCaseInsensitiveKeys: ["MACAddress", "MacAddress", "SourceMACAddress", "MAC"])?.value.stringValue ?? ""
+                return MACAddressAnalyzer.normalize(rawMAC) == targetMAC
+            }
+            if matchingRaw.isEmpty {
+                diagnostics.recentlyUnblockedHostRaw = "MAC \(targetMAC) not found in HostInfo (\(rawObjects.count) total entries)."
+            } else {
+                diagnostics.recentlyUnblockedHostRaw = formatPrettyJSON(matchingRaw)
+            }
+        }
 
         let devices: [RouterDevice] = rawObjects.compactMap { raw in
             let rawMAC = raw.firstValue(forCaseInsensitiveKeys: ["MACAddress", "MacAddress", "SourceMACAddress", "MAC"])?.value.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -264,7 +294,7 @@ actor HuaweiRouterAPI {
                 extraHints: [ssidHint, iconHint]
             )
 
-            let isActive = raw.firstValue(forCaseInsensitiveKeys: ["Active", "Online", "Status"])?.value.boolValue ?? false
+            let isActive = parseHostIsActive(from: raw)
             let addressSource = raw.firstValue(forCaseInsensitiveKeys: ["AddressSource"])?.value.stringValue
             let leaseTime = raw.firstValue(forCaseInsensitiveKeys: ["LeaseTimeRemaining", "LeaseTime"])?.value.intValue
 
@@ -286,11 +316,11 @@ actor HuaweiRouterAPI {
             )
         }
 
-        // Deduplicate by MAC address (preferring active entries) and sort online first
+        // Deduplicate by MAC address (preferring active entries, then known interface/IP) and sort online first
         var deduplicated: [String: RouterDevice] = [:]
         for device in devices {
             if let existing = deduplicated[device.id] {
-                if !existing.isActive && device.isActive {
+                if shouldReplace(existing: existing, with: device) {
                     deduplicated[device.id] = device
                 }
             } else {
@@ -298,23 +328,69 @@ actor HuaweiRouterAPI {
             }
         }
 
-        return deduplicated.values.sorted { lhs, rhs in
+        let sorted = deduplicated.values.sorted { lhs, rhs in
             if lhs.isActive != rhs.isActive {
                 return lhs.isActive && !rhs.isActive
             }
             return lhs.ipAddress.localizedStandardCompare(rhs.ipAddress) == .orderedAscending
         }
+
+        let activeCount = sorted.filter { $0.isActive }.count
+        diagnostics.hostInfoSummary = "HTTP \(httpResponse.statusCode) • Online: \(activeCount) / Total: \(sorted.count) (raw: \(rawObjects.count))\nPath: \(usedPath)"
+
+        return sorted
+    }
+
+    private func parseHostIsActive(from raw: [String: JSONValue]) -> Bool {
+        if let val = raw.firstValue(forCaseInsensitiveKeys: ["Active", "Online", "IsActive", "Status", "State", "ConnectStatus"])?.value {
+            if let b = val.boolValue {
+                return b
+            }
+            if let s = val.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+                if ["1", "true", "yes", "online", "active", "connected", "up"].contains(s) {
+                    return true
+                }
+                if ["0", "false", "no", "offline", "inactive", "disconnected", "down"].contains(s) {
+                    return false
+                }
+            }
+        }
+        return false
+    }
+
+    private func shouldReplace(existing: RouterDevice, with candidate: RouterDevice) -> Bool {
+        if !existing.isActive && candidate.isActive {
+            return true
+        }
+        if existing.isActive == candidate.isActive {
+            if existing.connectionType == .unknown && candidate.connectionType != .unknown {
+                return true
+            }
+            if existing.ipAddress == "—" && candidate.ipAddress != "—" {
+                return true
+            }
+        }
+        return false
     }
 
     // MARK: - WLAN MAC Filter (/api/ntwk/wlanfilterone)
 
     func fetchWLANFilterConfigs() async throws -> [SSIDSlot: WLANFilterConfig] {
+        try await withAutoReauth {
+            try await fetchWLANFilterConfigsOnce()
+        }
+    }
+
+    private func fetchWLANFilterConfigsOnce() async throws -> [SSIDSlot: WLANFilterConfig] {
         let (data, httpResponse) = try await performGET(
             path: "/api/ntwk/wlanfilterone",
             isXHR: true,
             refererPath: "/html/advance.html"
         )
 
+        if httpResponse.statusCode == 404 {
+            throw RouterError.sessionExpired
+        }
         try ensureAuthenticatedResponse(data: data, response: httpResponse)
 
         let cleanData = HuaweiJSONSanitizer.sanitize(data)
@@ -386,12 +462,20 @@ actor HuaweiRouterAPI {
     }
 
     func updateWLANFilter(_ config: WLANFilterConfig) async throws {
-        try await postWLANFilter(config, allowCSRFRetry: true)
+        try await withAutoReauth {
+            try await postWLANFilter(config, allowCSRFRetry: true)
+        }
     }
 
     // MARK: - WLAN Basic Wi-Fi Settings (Auto-Discovers Exact Huawei Endpoint)
 
     func fetchWLANBasicConfigs() async throws -> [SSIDSlot: WLANBasicConfig] {
+        try await withAutoReauth {
+            try await fetchWLANBasicConfigsOnce()
+        }
+    }
+
+    private func fetchWLANBasicConfigsOnce() async throws -> [SSIDSlot: WLANBasicConfig] {
         var candidates: [String] = []
         if let cached = discoveredWLANBasicPath {
             candidates.append(cached)
@@ -415,7 +499,6 @@ actor HuaweiRouterAPI {
 
         var probeLines: [String] = []
 
-        // Pass 1: Try known Huawei HG630/HG633/HG658 case-sensitive paths
         if let found = try await probeWLANBasicCandidates(candidates, probeLog: &probeLines) {
             discoveredWLANBasicPath = found.path
             diagnostics.wlanBasicEndpoint = found.path
@@ -423,7 +506,6 @@ actor HuaweiRouterAPI {
             return found.configs
         }
 
-        // Pass 2: Dynamically scan /html/advance.html & its JS files for `api/ntwk/...` paths
         let discoveredFromJS = await discoverWLANPathsFromRouterUI()
         let extraCandidates = discoveredFromJS.filter { !candidates.contains($0) }
         if !extraCandidates.isEmpty {
@@ -438,12 +520,110 @@ actor HuaweiRouterAPI {
 
         let logSummary = probeLines.joined(separator: "\n")
         diagnostics.probeLog = logSummary
+        // If we already knew a working endpoint and it suddenly returned 404, session likely expired
+        if discoveredWLANBasicPath != nil {
+            throw RouterError.sessionExpired
+        }
         throw RouterError.invalidResponse("Could not locate Wi-Fi settings endpoint on router.\nProbed:\n\(logSummary)")
     }
 
     func updateWLANBasic(_ config: WLANBasicConfig, updatePassword: Bool) async throws {
-        let targetPath = discoveredWLANBasicPath ?? config.endpointPath
-        try await postWLANBasic(config, path: targetPath, updatePassword: updatePassword, allowCSRFRetry: true)
+        try await withAutoReauth {
+            let targetPath = discoveredWLANBasicPath ?? config.endpointPath
+            try await postWLANBasic(config, path: targetPath, updatePassword: updatePassword, allowCSRFRetry: true)
+        }
+    }
+
+    // MARK: - Internal Login & Auto Re-Authentication
+
+    private func performLogin(
+        routerIP: String,
+        username: String,
+        password: String,
+        preserveDiagnostics: Bool
+    ) async throws {
+        let sanitizedHost = try normalizeRouterHost(routerIP)
+        routerHost = sanitizedHost
+        sessionDelegate.trustedHost = sanitizedHost
+
+        clearSessionState(preserveDiagnostics: preserveDiagnostics)
+
+        let csrf = try await fetchInitialSessionAndCSRF()
+        currentCSRF = csrf
+
+        let hashedPassword = CryptoHelper.huaweiLoginPasswordHash(
+            username: username,
+            password: password,
+            csrfParam: csrf.param,
+            csrfToken: csrf.token
+        )
+
+        let payload = HuaweiLoginRequest(
+            csrf: HuaweiCSRFPayload(csrf),
+            data: HuaweiLoginRequest.DataBody(
+                UserName: username,
+                Password: hashedPassword
+            )
+        )
+
+        let (data, httpResponse) = try await performPOST(
+            path: "/api/system/user_login",
+            body: payload,
+            refererPath: "/"
+        )
+
+        if let headerCSRF = HuaweiJSONSanitizer.extractCSRFTokens(fromHeaders: httpResponse.allHeaderFields) {
+            currentCSRF = headerCSRF
+        }
+
+        let cleanData = HuaweiJSONSanitizer.sanitize(data)
+        guard let decoded = try? JSONDecoder().decode(HuaweiGenericResponseDTO.self, from: cleanData) else {
+            let preview = String(data: cleanData, encoding: .utf8) ?? "non-UTF8 body"
+            throw RouterError.invalidResponse(String(preview.prefix(160)))
+        }
+
+        if let param = decoded.csrf_param, let token = decoded.csrf_token, !param.isEmpty, !token.isEmpty {
+            currentCSRF = CSRFTokens(param: param, token: token)
+        }
+
+        try validateLoginResponse(decoded)
+
+        if let refreshedCSRF = try? await fetchAdvancePageCSRF() {
+            currentCSRF = refreshedCSRF
+        }
+    }
+
+    /// Transparently re-authenticates once if Huawei HG630 V2 invalidated `SessionID_R3`
+    /// (for example after Wi-Fi filter/config apply or idle timeout, where Huawei returns HTTP 404).
+    private func withAutoReauth<T>(_ operation: () async throws -> T) async throws -> T {
+        do {
+            return try await operation()
+        } catch RouterError.sessionExpired {
+            guard let creds = activeCredentials else {
+                throw RouterError.sessionExpired
+            }
+            do {
+                try await performLogin(
+                    routerIP: creds.routerIP,
+                    username: creds.username,
+                    password: creds.password,
+                    preserveDiagnostics: true
+                )
+            } catch {
+                throw RouterError.sessionExpired
+            }
+            return try await operation()
+        }
+    }
+
+    private func formatPrettyJSON(_ rawObjects: [[String: JSONValue]]) -> String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        if let data = try? encoder.encode(rawObjects),
+           let str = String(data: data, encoding: .utf8) {
+            return String(str.prefix(3000))
+        }
+        return "<unable to format JSON>"
     }
 
     // MARK: - Private WLAN Basic Discovery & Parsing Helpers
@@ -863,8 +1043,8 @@ actor HuaweiRouterAPI {
         if dataPayload.value(forCaseInsensitiveKey: "FrequencyBand") == nil {
             dataPayload["FrequencyBand"] = .string(config.frequencyBand.isEmpty ? "2.4GHz" : config.frequencyBand)
         }
-        if dataPayload.value(forCaseInsensitiveKey: "Enable") == nil {
-            dataPayload["Enable"] = .bool(config.isEnabled)
+        if dataPayload.firstValue(forCaseInsensitiveKeys: ["Enable", "WifiEnable"]) == nil {
+            dataPayload["WifiEnable"] = .bool(config.isEnabled)
         }
 
         dataPayload[config.maxDevicesFieldKey] = .int(config.maxConnectedDevices)
@@ -890,6 +1070,9 @@ actor HuaweiRouterAPI {
             refererPath: "/html/advance.html"
         )
 
+        if httpResponse.statusCode == 404 {
+            throw RouterError.sessionExpired
+        }
         try ensureAuthenticatedResponse(data: data, response: httpResponse)
 
         let cleanData = HuaweiJSONSanitizer.sanitize(data)
@@ -952,6 +1135,9 @@ actor HuaweiRouterAPI {
             refererPath: "/html/advance.html"
         )
 
+        if httpResponse.statusCode == 404 {
+            throw RouterError.sessionExpired
+        }
         try ensureAuthenticatedResponse(data: data, response: httpResponse)
 
         let cleanData = HuaweiJSONSanitizer.sanitize(data)
@@ -1112,6 +1298,8 @@ actor HuaweiRouterAPI {
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
         request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        request.setValue("no-cache, no-store, must-revalidate", forHTTPHeaderField: "Cache-Control")
+        request.setValue("no-cache", forHTTPHeaderField: "Pragma")
 
         if isXHR {
             request.setValue("XMLHttpRequest", forHTTPHeaderField: "X-Requested-With")
@@ -1222,11 +1410,13 @@ actor HuaweiRouterAPI {
         }
     }
 
-    private func clearSessionState() {
+    private func clearSessionState(preserveDiagnostics: Bool = false) {
         currentCSRF = nil
         sessionCookieHeader = nil
-        discoveredWLANBasicPath = nil
-        diagnostics = .empty
+        if !preserveDiagnostics {
+            discoveredWLANBasicPath = nil
+            diagnostics = .empty
+        }
         if let cookies = cookieStorage?.cookies {
             for cookie in cookies {
                 cookieStorage?.deleteCookie(cookie)
