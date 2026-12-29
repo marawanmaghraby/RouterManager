@@ -453,6 +453,168 @@ extension Dictionary where Key == String, Value == JSONValue {
     }
 }
 
+// MARK: - DNS Filter / Protection Models
+
+enum DNSFilterProfile: String, CaseIterable, Identifiable, Hashable, Sendable {
+    case auto
+    case adGuard
+    case familyProtection
+    case custom
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .auto:
+            return "Auto / Default (OFF)"
+        case .adGuard:
+            return "Ad Blocker (AdGuard)"
+        case .familyProtection:
+            return "Family Protection (AdGuard Family)"
+        case .custom:
+            return "Custom DNS"
+        }
+    }
+
+    var shortTitle: String {
+        switch self {
+        case .auto:
+            return "Auto (ISP Default)"
+        case .adGuard:
+            return "AdGuard Ad Blocker"
+        case .familyProtection:
+            return "AdGuard Family"
+        case .custom:
+            return "Custom DNS"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .auto:
+            return "Reverts router DNS to automatic ISP default."
+        case .adGuard:
+            return "Blocks ads and trackers network-wide."
+        case .familyProtection:
+            return "Blocks ads, trackers, and adult content."
+        case .custom:
+            return "Use NextDNS, Cloudflare, Gambling Block, or any IPv4 DNS."
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .auto:
+            return "globe"
+        case .adGuard:
+            return "shield.lefthalf.filled"
+        case .familyProtection:
+            return "lock.shield.fill"
+        case .custom:
+            return "slider.horizontal.3"
+        }
+    }
+
+    var presetPrimaryDNS: String? {
+        switch self {
+        case .adGuard:
+            return "94.140.14.14"
+        case .familyProtection:
+            return "94.140.14.15"
+        case .auto, .custom:
+            return nil
+        }
+    }
+
+    var presetSecondaryDNS: String? {
+        switch self {
+        case .adGuard:
+            return "94.140.15.15"
+        case .familyProtection:
+            return "94.140.15.16"
+        case .auto, .custom:
+            return nil
+        }
+    }
+
+    var presetIPSummary: String? {
+        guard let primary = presetPrimaryDNS, let secondary = presetSecondaryDNS else {
+            return nil
+        }
+        return "\(primary)  •  \(secondary)"
+    }
+}
+
+struct RouterDNSConfig: Hashable, Equatable, Sendable {
+    var endpointPath: String
+    var isManualDNSEnabled: Bool
+    var primaryDNS: String
+    var secondaryDNS: String
+
+    /// Exact JSON keys detected from the router so POST modifies ONLY DNS fields
+    /// while preserving DHCP pool (`MinIP`, `MaxIP`, `ServerEnable`, etc.).
+    var primaryFieldKey: String
+    var secondaryFieldKey: String
+    var usesCombinedDNSListField: Bool
+    var combinedDNSFieldKey: String
+    var modeFieldKey: String?
+    var modeFieldOriginalValue: JSONValue?
+    /// `true` when the router's mode field represents Auto/ISP mode (e.g. Huawei `dnsmode: true` = Auto, `false` = Manual).
+    /// `false` when the mode field represents Manual/Static mode (e.g. `ManualDNS: true` = Manual).
+    var modeMeansAuto: Bool
+    var rawFields: [String: JSONValue]
+
+    var cleanedPrimaryDNS: String {
+        let trimmed = primaryDNS.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed == "0.0.0.0" ? "" : trimmed
+    }
+
+    var cleanedSecondaryDNS: String {
+        let trimmed = secondaryDNS.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed == "0.0.0.0" ? "" : trimmed
+    }
+
+    var activeProfile: DNSFilterProfile {
+        if modeFieldKey != nil && !isManualDNSEnabled {
+            return .auto
+        }
+
+        let primary = cleanedPrimaryDNS
+        let secondary = cleanedSecondaryDNS
+
+        if primary.isEmpty {
+            return .auto
+        }
+
+        if primary == DNSFilterProfile.adGuard.presetPrimaryDNS &&
+            (secondary == DNSFilterProfile.adGuard.presetSecondaryDNS || secondary.isEmpty) {
+            return .adGuard
+        }
+
+        if primary == DNSFilterProfile.familyProtection.presetPrimaryDNS &&
+            (secondary == DNSFilterProfile.familyProtection.presetSecondaryDNS || secondary.isEmpty) {
+            return .familyProtection
+        }
+
+        return .custom
+    }
+
+    static let empty = RouterDNSConfig(
+        endpointPath: "/api/ntwk/lan_server",
+        isManualDNSEnabled: false,
+        primaryDNS: "",
+        secondaryDNS: "",
+        primaryFieldKey: "DNSServerone",
+        secondaryFieldKey: "DNSServertwo",
+        usesCombinedDNSListField: false,
+        combinedDNSFieldKey: "DNSServers",
+        modeFieldKey: "dnsmode",
+        modeFieldOriginalValue: .bool(true),
+        modeMeansAuto: true,
+        rawFields: [:]
+    )
+}
+
 // MARK: - Router Errors
 
 enum RouterError: LocalizedError, Equatable, Sendable {
@@ -469,6 +631,7 @@ enum RouterError: LocalizedError, Equatable, Sendable {
     case macAlreadyExists
     case invalidSSID
     case invalidWiFiPassword
+    case invalidDNSAddress(String)
     case networkError(String)
 
     var errorDescription: String? {
@@ -502,9 +665,12 @@ enum RouterError: LocalizedError, Equatable, Sendable {
             return "Wi-Fi name (SSID) must be between 1 and 32 characters."
         case .invalidWiFiPassword:
             return "Wi-Fi password must be between 8 and 63 characters."
+        case .invalidDNSAddress(let detail):
+            return detail
         case .networkError(let detail):
             return "Network error: \(detail)"
         }
     }
 }
+
 

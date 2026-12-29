@@ -22,7 +22,7 @@ struct MainTabView: View {
 
                 AccessControlView()
                     .tabItem {
-                        Label("Access Control", systemImage: "shield.lefthalf.filled")
+                        Label("Access", systemImage: "shield.lefthalf.filled")
                     }
                     .tag(2)
 
@@ -31,6 +31,12 @@ struct MainTabView: View {
                         Label("Wi-Fi", systemImage: "wifi")
                     }
                     .tag(3)
+
+                DNSProtectionView()
+                    .tabItem {
+                        Label("DNS", systemImage: "lock.shield.fill")
+                    }
+                    .tag(4)
             }
 
             if let banner = dashboardViewModel.banner {

@@ -5,12 +5,14 @@ struct RouterManagerApp: App {
     @StateObject private var authViewModel: AuthViewModel
     @StateObject private var dashboardViewModel: RouterDashboardViewModel
     @StateObject private var nicknameStore: NicknameStore
+    @StateObject private var customDNSStore: CustomDNSStore
 
     init() {
         let sharedAPI = HuaweiRouterAPI()
         let authVM = AuthViewModel(api: sharedAPI)
         let dashboardVM = RouterDashboardViewModel(api: sharedAPI)
         let store = NicknameStore()
+        let dnsStore = CustomDNSStore()
 
         dashboardVM.onSessionExpired = { [weak authVM, weak dashboardVM] in
             Task { @MainActor in
@@ -22,6 +24,7 @@ struct RouterManagerApp: App {
         _authViewModel = StateObject(wrappedValue: authVM)
         _dashboardViewModel = StateObject(wrappedValue: dashboardVM)
         _nicknameStore = StateObject(wrappedValue: store)
+        _customDNSStore = StateObject(wrappedValue: dnsStore)
     }
 
     var body: some Scene {
@@ -30,6 +33,7 @@ struct RouterManagerApp: App {
                 .environmentObject(authViewModel)
                 .environmentObject(dashboardViewModel)
                 .environmentObject(nicknameStore)
+                .environmentObject(customDNSStore)
         }
     }
 }

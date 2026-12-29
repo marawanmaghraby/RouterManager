@@ -13,6 +13,10 @@ struct RouterDiagnostics: Equatable, Sendable {
     var recentlyUnblockedHostRaw: String
     var hostInfoSampleRaw: String
     var probeLog: String
+    var dnsEndpoint: String
+    var dnsProbeLog: String
+    var dnsGetRaw: String
+    var dnsPostRaw: String
 
     static let empty = RouterDiagnostics(
         wlanBasicEndpoint: "/api/ntwk/WlanBasic",
@@ -24,7 +28,11 @@ struct RouterDiagnostics: Equatable, Sendable {
         recentlyUnblockedMAC: "",
         recentlyUnblockedHostRaw: "",
         hostInfoSampleRaw: "",
-        probeLog: ""
+        probeLog: "",
+        dnsEndpoint: "/api/ntwk/lan_server",
+        dnsProbeLog: "",
+        dnsGetRaw: "",
+        dnsPostRaw: ""
     )
 }
 
@@ -117,8 +125,10 @@ actor HuaweiRouterAPI {
     private var currentCSRF: CSRFTokens?
     private var sessionCookieHeader: String?
     private var discoveredWLANBasicPath: String?
+    private var discoveredDNSEndpointPath: String?
     private var hostInfoSupportsCacheBuster: Bool = true
     private var filterSupportsCacheBuster: Bool = true
+    private var dnsSupportsCacheBuster: Bool = true
     private var activeCredentials: (routerIP: String, username: String, password: String)?
     private var recentlyUnblockedMAC: String?
     private var diagnostics = RouterDiagnostics.empty
@@ -561,6 +571,79 @@ actor HuaweiRouterAPI {
         try await withAutoReauth {
             let targetPath = discoveredWLANBasicPath ?? config.endpointPath
             try await postWLANBasic(config, path: targetPath, updatePassword: updatePassword, allowCSRFRetry: true)
+        }
+    }
+
+    // MARK: - LAN DHCP DNS Filter / Protection (/api/ntwk/lan_server + Auto-Discovery)
+
+    func fetchDNSConfig() async throws -> RouterDNSConfig {
+        try await withAutoReauth {
+            try await fetchDNSConfigOnce()
+        }
+    }
+
+    /// Safe `GET` -> modify ONLY DNS fields -> `POST` flow with fresh CSRF tokens from `/html/advance.html`.
+    /// Preserves all untouched DHCP fields (`MinIP`, `MaxIP`, `ServerEnable`, `DHCPLeaseTime`, `ID`, etc.).
+    func updateDNSConfig(
+        profile: DNSFilterProfile,
+        primaryDNS: String,
+        secondaryDNS: String
+    ) async throws -> RouterDNSConfig {
+        try await withAutoReauth {
+            // 1. Always fetch a fresh snapshot from the router before modifying DNS fields
+            let current = try await fetchDNSConfigOnce()
+            let targetPath = discoveredDNSEndpointPath ?? current.endpointPath
+
+            let enableManual: Bool
+            let resolvedPrimary: String
+            let resolvedSecondary: String
+
+            switch profile {
+            case .auto:
+                enableManual = false
+                resolvedPrimary = ""
+                resolvedSecondary = ""
+            case .adGuard:
+                enableManual = true
+                resolvedPrimary = DNSFilterProfile.adGuard.presetPrimaryDNS ?? "94.140.14.14"
+                resolvedSecondary = DNSFilterProfile.adGuard.presetSecondaryDNS ?? "94.140.15.15"
+            case .familyProtection:
+                enableManual = true
+                resolvedPrimary = DNSFilterProfile.familyProtection.presetPrimaryDNS ?? "94.140.14.15"
+                resolvedSecondary = DNSFilterProfile.familyProtection.presetSecondaryDNS ?? "94.140.15.16"
+            case .custom:
+                guard let normalizedPrimary = IPv4Validator.normalize(primaryDNS) else {
+                    throw RouterError.invalidDNSAddress("Primary DNS must be a valid IPv4 address (e.g. 45.90.28.0).")
+                }
+                let trimmedSecondary = secondaryDNS.trimmingCharacters(in: .whitespacesAndNewlines)
+                let normalizedSecondary: String
+                if trimmedSecondary.isEmpty {
+                    normalizedSecondary = ""
+                } else if let validSecondary = IPv4Validator.normalize(trimmedSecondary) {
+                    normalizedSecondary = validSecondary
+                } else {
+                    throw RouterError.invalidDNSAddress("Secondary DNS must be a valid IPv4 address or left blank.")
+                }
+                enableManual = true
+                resolvedPrimary = normalizedPrimary
+                resolvedSecondary = normalizedSecondary
+            }
+
+            try await postDNSConfig(
+                baseConfig: current,
+                path: targetPath,
+                enableManual: enableManual,
+                primaryDNS: resolvedPrimary,
+                secondaryDNS: resolvedSecondary,
+                allowCSRFRetry: true
+            )
+
+            // Return optimistic updated config (caller also re-fetches fresh GET after brief delay)
+            var updated = current
+            updated.isManualDNSEnabled = enableManual
+            updated.primaryDNS = resolvedPrimary
+            updated.secondaryDNS = resolvedSecondary
+            return updated
         }
     }
 
@@ -1215,6 +1298,524 @@ actor HuaweiRouterAPI {
         }
     }
 
+    // MARK: - Private DNS Discovery, Parsing & POST Helpers
+
+    private func fetchDNSConfigOnce() async throws -> RouterDNSConfig {
+        var candidates: [String] = []
+        if let cached = discoveredDNSEndpointPath {
+            candidates.append(cached)
+        }
+        let standardCandidates = [
+            "/api/ntwk/lan_server",
+            "/api/ntwk/LanServer",
+            "/api/ntwk/lan_host",
+            "/api/ntwk/LanHost",
+            "/api/ntwk/lanhost",
+            "/api/ntwk/lan_dhcp",
+            "/api/ntwk/LanDhcp",
+            "/api/ntwk/dhcp",
+            "/api/ntwk/Dhcp",
+            "/api/ntwk/lan",
+            "/api/ntwk/Lan",
+            "/api/ntwk/dns",
+            "/api/ntwk/Dns"
+        ]
+        for path in standardCandidates where !candidates.contains(path) {
+            candidates.append(path)
+        }
+
+        var probeLines: [String] = []
+
+        if let found = try await probeDNSCandidates(candidates, probeLog: &probeLines) {
+            discoveredDNSEndpointPath = found.path
+            diagnostics.dnsEndpoint = found.path
+            diagnostics.dnsProbeLog = probeLines.joined(separator: "\n")
+            return found.config
+        }
+
+        let discoveredFromJS = await discoverDNSPathsFromRouterUI()
+        let extraCandidates = discoveredFromJS.filter { !candidates.contains($0) }
+        if !extraCandidates.isEmpty {
+            probeLines.append("JS discovered: \(extraCandidates.joined(separator: ", "))")
+            if let found = try await probeDNSCandidates(extraCandidates, probeLog: &probeLines) {
+                discoveredDNSEndpointPath = found.path
+                diagnostics.dnsEndpoint = found.path
+                diagnostics.dnsProbeLog = probeLines.joined(separator: "\n")
+                return found.config
+            }
+        }
+
+        let logSummary = probeLines.joined(separator: "\n")
+        diagnostics.dnsProbeLog = logSummary
+        if discoveredDNSEndpointPath != nil {
+            throw RouterError.sessionExpired
+        }
+        throw RouterError.invalidResponse("Could not locate LAN DHCP / DNS endpoint on router.\nProbed:\n\(logSummary)")
+    }
+
+    private func probeDNSCandidates(
+        _ paths: [String],
+        probeLog: inout [String]
+    ) async throws -> (path: String, config: RouterDNSConfig)? {
+        for path in paths {
+            let data: Data
+            let httpResponse: HTTPURLResponse
+
+            // Use safe cache-buster when re-fetching a known endpoint
+            if path == discoveredDNSEndpointPath && dnsSupportsCacheBuster {
+                let bustPath = "\(path)?_=\(Int64(Date().timeIntervalSince1970 * 1000))"
+                let (bustData, bustResponse) = try await performGET(
+                    path: bustPath,
+                    isXHR: true,
+                    refererPath: "/html/advance.html"
+                )
+                if bustResponse.statusCode == 404 {
+                    let (plainData, plainResponse) = try await performGET(
+                        path: path,
+                        isXHR: true,
+                        refererPath: "/html/advance.html"
+                    )
+                    if plainResponse.statusCode == 200 {
+                        dnsSupportsCacheBuster = false
+                    }
+                    data = plainData
+                    httpResponse = plainResponse
+                } else {
+                    data = bustData
+                    httpResponse = bustResponse
+                }
+            } else {
+                let result = try await performGET(
+                    path: path,
+                    isXHR: true,
+                    refererPath: "/html/advance.html"
+                )
+                data = result.0
+                httpResponse = result.1
+            }
+
+            if httpResponse.statusCode == 401 || httpResponse.statusCode == 403 {
+                throw RouterError.sessionExpired
+            }
+
+            if httpResponse.statusCode == 404 {
+                probeLog.append("\(path) → HTTP 404")
+                continue
+            }
+
+            let cleanData = HuaweiJSONSanitizer.sanitize(data)
+            let rawText = String(data: cleanData, encoding: .utf8) ?? ""
+            let lowerText = rawText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+
+            if lowerText.hasPrefix("<!doctype html") || lowerText.hasPrefix("<html") {
+                probeLog.append("\(path) → HTTP \(httpResponse.statusCode) (HTML)")
+                continue
+            }
+
+            if httpResponse.statusCode >= 400 {
+                probeLog.append("\(path) → HTTP \(httpResponse.statusCode): \(String(rawText.prefix(80)))")
+                continue
+            }
+
+            guard let rawObjects = try? decodeJSONObjectArray(
+                from: cleanData,
+                rawText: rawText,
+                statusCode: httpResponse.statusCode,
+                endpointLabel: path
+            ), !rawObjects.isEmpty else {
+                probeLog.append("\(path) → HTTP \(httpResponse.statusCode) (empty/non-object)")
+                continue
+            }
+
+            let matchingObj = rawObjects.first { obj in
+                obj.keys.contains { key in
+                    let lower = key.lowercased()
+                    return lower.contains("dns")
+                        || lower == "minip"
+                        || lower == "maxip"
+                        || lower == "dhcpleasetime"
+                        || lower == "serverenable"
+                }
+            }
+
+            guard let dnsObject = matchingObj else {
+                probeLog.append("\(path) → HTTP \(httpResponse.statusCode) (no DNS/DHCP keys)")
+                continue
+            }
+
+            probeLog.append("\(path) → HTTP \(httpResponse.statusCode) ✓ (\(dnsObject.count) keys)")
+            diagnostics.dnsGetRaw = "GET \(path) (HTTP \(httpResponse.statusCode))\n\(formatPrettyJSON([dnsObject]))"
+
+            let parsed = parseDNSConfig(from: dnsObject, endpointPath: path)
+            return (path, parsed)
+        }
+        return nil
+    }
+
+    private func discoverDNSPathsFromRouterUI() async -> [String] {
+        var foundPaths: [String] = []
+        var seen = Set<String>()
+
+        func collectAPIPaths(from text: String) {
+            guard let regex = try? NSRegularExpression(pattern: #"/?api/ntwk/[A-Za-z0-9_.-]+"#, options: [.caseInsensitive]) else {
+                return
+            }
+            let nsRange = NSRange(text.startIndex..<text.endIndex, in: text)
+            for match in regex.matches(in: text, options: [], range: nsRange) {
+                guard let range = Range(match.range, in: text) else { continue }
+                var candidate = String(text[range])
+                if !candidate.hasPrefix("/") {
+                    candidate = "/" + candidate
+                }
+                let lower = candidate.lowercased()
+                let isDNSOrLAN = lower.contains("lan") || lower.contains("dhcp") || lower.contains("dns")
+                if isDNSOrLAN,
+                   !lower.contains("wlan"),
+                   !lower.contains("filter"),
+                   !seen.contains(candidate) {
+                    seen.insert(candidate)
+                    foundPaths.append(candidate)
+                }
+            }
+        }
+
+        guard let (htmlData, _) = try? await performGET(path: "/html/advance.html", isXHR: false, refererPath: "/"),
+              let html = String(data: htmlData, encoding: .utf8) ?? String(data: htmlData, encoding: .isoLatin1) else {
+            return []
+        }
+
+        collectAPIPaths(from: html)
+
+        if let scriptRegex = try? NSRegularExpression(pattern: #"<script[^>]*\bsrc\s*=\s*["']([^"']+\.js[^"']*)["']"#, options: [.caseInsensitive]) {
+            let nsRange = NSRange(html.startIndex..<html.endIndex, in: html)
+            var scriptPaths: [String] = []
+            for match in scriptRegex.matches(in: html, options: [], range: nsRange) {
+                guard match.numberOfRanges > 1,
+                      let range = Range(match.range(at: 1), in: html) else { continue }
+                var src = String(html[range])
+                if src.hasPrefix("http") { continue }
+                if src.hasPrefix("../") {
+                    src = "/" + src.replacingOccurrences(of: "../", with: "")
+                } else if !src.hasPrefix("/") {
+                    src = "/html/" + src
+                }
+                if !scriptPaths.contains(src) {
+                    scriptPaths.append(src)
+                }
+            }
+
+            let prioritized = scriptPaths.sorted { lhs, rhs in
+                let lLower = lhs.lowercased()
+                let rLower = rhs.lowercased()
+                let lScore = (lLower.contains("lan") || lLower.contains("dhcp") || lLower.contains("dns") || lLower.contains("ntwk") || lLower.contains("app")) ? 0 : 1
+                let rScore = (rLower.contains("lan") || rLower.contains("dhcp") || rLower.contains("dns") || rLower.contains("ntwk") || rLower.contains("app")) ? 0 : 1
+                return lScore < rScore
+            }
+
+            for jsPath in prioritized.prefix(8) {
+                if let (jsData, jsResp) = try? await performGET(path: jsPath, isXHR: false, refererPath: "/html/advance.html"),
+                   jsResp.statusCode == 200,
+                   let jsText = String(data: jsData, encoding: .utf8) ?? String(data: jsData, encoding: .isoLatin1) {
+                    collectAPIPaths(from: jsText)
+                }
+            }
+        }
+
+        return foundPaths
+    }
+
+    private func parseDNSConfig(
+        from raw: [String: JSONValue],
+        endpointPath: String
+    ) -> RouterDNSConfig {
+        let primaryKeys = [
+            "DNSServerone",
+            "DnsServerOne",
+            "DNSServer1",
+            "PrimaryDNS",
+            "PrimaryDNSServer",
+            "X_PrimaryDNS",
+            "LanDNS1",
+            "DNS1",
+            "PreferredDNS",
+            "PreferredDNSServer",
+            "DnsOne"
+        ]
+        let secondaryKeys = [
+            "DNSServertwo",
+            "DnsServerTwo",
+            "DNSServer2",
+            "SecondaryDNS",
+            "SecondaryDNSServer",
+            "X_SecondaryDNS",
+            "LanDNS2",
+            "DNS2",
+            "AlternateDNS",
+            "AlternateDNSServer",
+            "DnsTwo"
+        ]
+        let combinedKeys = [
+            "DNSServers",
+            "DnsServers",
+            "DNSServer",
+            "X_DNSServers"
+        ]
+
+        var primaryDNS = ""
+        var secondaryDNS = ""
+        var primaryFieldKey = "DNSServerone"
+        var secondaryFieldKey = "DNSServertwo"
+        var usesCombined = false
+        var combinedKey = "DNSServers"
+
+        let primaryMatch = raw.firstValue(forCaseInsensitiveKeys: primaryKeys)
+        let secondaryMatch = raw.firstValue(forCaseInsensitiveKeys: secondaryKeys)
+
+        if primaryMatch != nil || secondaryMatch != nil {
+            if let p = primaryMatch {
+                primaryFieldKey = p.key
+                primaryDNS = p.value.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            }
+            if let s = secondaryMatch {
+                secondaryFieldKey = s.key
+                secondaryDNS = s.value.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            }
+        } else if let combinedMatch = raw.firstValue(forCaseInsensitiveKeys: combinedKeys) {
+            usesCombined = true
+            combinedKey = combinedMatch.key
+            let rawList = combinedMatch.value.stringValue ?? ""
+            let ips = rawList
+                .components(separatedBy: CharacterSet(charactersIn: ",; "))
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+            primaryDNS = ips.first ?? ""
+            secondaryDNS = ips.count > 1 ? ips[1] : ""
+        }
+
+        // Detect DNS mode field (Huawei `/api/ntwk/lan_server` uses `dnsmode`: true/"true" = Auto, false/"false" = Manual)
+        let autoIsTrueModeKeys = [
+            "dnsmode",
+            "DNSMode",
+            "DNSRelayEnable",
+            "AutoDNS",
+            "DNSAuto",
+            "IsAutoDNS",
+            "X_AutoDNS"
+        ]
+        let manualIsTrueModeKeys = [
+            "ManualDNS",
+            "StaticDNS",
+            "X_ManualDNS",
+            "CustomDNS",
+            "UseStaticDNS",
+            "DNSEnable",
+            "DNSOverrideAllowed",
+            "X_DNSOverrideAllowed"
+        ]
+
+        var modeFieldKey: String? = nil
+        var modeOriginalValue: JSONValue? = nil
+        var modeMeansAuto = true
+        var isManualEnabled = false
+
+        if let autoMatch = raw.firstValue(forCaseInsensitiveKeys: autoIsTrueModeKeys) {
+            modeFieldKey = autoMatch.key
+            modeOriginalValue = autoMatch.value
+            modeMeansAuto = true
+            if let str = autoMatch.value.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+                if ["manual", "static", "custom", "user"].contains(str) {
+                    isManualEnabled = true
+                } else if ["auto", "dynamic", "relay", "isp", "dhcp"].contains(str) {
+                    isManualEnabled = false
+                } else if let boolVal = autoMatch.value.boolValue {
+                    // On Huawei `dnsmode`, true = Auto/ISP, false = Manual/Static
+                    isManualEnabled = !boolVal
+                }
+            } else if let boolVal = autoMatch.value.boolValue {
+                isManualEnabled = !boolVal
+            }
+        } else if let manualMatch = raw.firstValue(forCaseInsensitiveKeys: manualIsTrueModeKeys) {
+            modeFieldKey = manualMatch.key
+            modeOriginalValue = manualMatch.value
+            modeMeansAuto = false
+            if let str = manualMatch.value.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+                if ["manual", "static", "custom", "user"].contains(str) {
+                    isManualEnabled = true
+                } else if ["auto", "dynamic", "relay", "isp", "dhcp"].contains(str) {
+                    isManualEnabled = false
+                } else if let boolVal = manualMatch.value.boolValue {
+                    isManualEnabled = boolVal
+                }
+            } else if let boolVal = manualMatch.value.boolValue {
+                isManualEnabled = boolVal
+            }
+        } else {
+            let trimmedPrimary = primaryDNS.trimmingCharacters(in: .whitespacesAndNewlines)
+            isManualEnabled = !trimmedPrimary.isEmpty && trimmedPrimary != "0.0.0.0"
+        }
+
+        return RouterDNSConfig(
+            endpointPath: endpointPath,
+            isManualDNSEnabled: isManualEnabled,
+            primaryDNS: primaryDNS,
+            secondaryDNS: secondaryDNS,
+            primaryFieldKey: primaryFieldKey,
+            secondaryFieldKey: secondaryFieldKey,
+            usesCombinedDNSListField: usesCombined,
+            combinedDNSFieldKey: combinedKey,
+            modeFieldKey: modeFieldKey,
+            modeFieldOriginalValue: modeOriginalValue,
+            modeMeansAuto: modeMeansAuto,
+            rawFields: raw
+        )
+    }
+
+    private func encodeDNSModeValue(
+        enableManual: Bool,
+        original: JSONValue?,
+        modeMeansAuto: Bool
+    ) -> JSONValue {
+        let targetBool = modeMeansAuto ? !enableManual : enableManual
+
+        guard let original = original else {
+            return .bool(targetBool)
+        }
+
+        switch original {
+        case .bool:
+            return .bool(targetBool)
+        case .int:
+            return .int(targetBool ? 1 : 0)
+        case .string(let raw):
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            let lower = trimmed.lowercased()
+            let capitalized = trimmed.first?.isUppercase == true
+
+            if lower == "true" || lower == "false" {
+                return .string(targetBool ? "true" : "false")
+            }
+            if lower == "1" || lower == "0" {
+                return .string(targetBool ? "1" : "0")
+            }
+            if lower == "auto" || lower == "manual" {
+                let value = enableManual ? "manual" : "auto"
+                return .string(capitalized ? value.capitalized : value)
+            }
+            if lower == "dynamic" || lower == "static" {
+                let value = enableManual ? "static" : "dynamic"
+                return .string(capitalized ? value.capitalized : value)
+            }
+            if lower == "relay" {
+                let value = enableManual ? "static" : "relay"
+                return .string(capitalized ? value.capitalized : value)
+            }
+            return .string(targetBool ? "true" : "false")
+        default:
+            return .bool(targetBool)
+        }
+    }
+
+    private func postDNSConfig(
+        baseConfig: RouterDNSConfig,
+        path: String,
+        enableManual: Bool,
+        primaryDNS: String,
+        secondaryDNS: String,
+        allowCSRFRetry: Bool
+    ) async throws {
+        // Always fetch fresh CSRF tokens from /html/advance.html before every POST
+        let csrf = try await fetchAdvancePageCSRF()
+        currentCSRF = csrf
+
+        // Safe GET -> modify ONLY DNS fields -> POST (preserves MinIP, MaxIP, ServerEnable, DHCPLeaseTime, ID, etc.)
+        var dataPayload = baseConfig.rawFields
+
+        if let modeKey = baseConfig.modeFieldKey {
+            let encodedMode = encodeDNSModeValue(
+                enableManual: enableManual,
+                original: baseConfig.modeFieldOriginalValue,
+                modeMeansAuto: baseConfig.modeMeansAuto
+            )
+            dataPayload[modeKey] = encodedMode
+        }
+
+        if baseConfig.usesCombinedDNSListField {
+            let joined: String
+            if enableManual {
+                joined = secondaryDNS.isEmpty ? primaryDNS : "\(primaryDNS),\(secondaryDNS)"
+            } else {
+                joined = ""
+            }
+            dataPayload[baseConfig.combinedDNSFieldKey] = .string(joined)
+        } else {
+            dataPayload[baseConfig.primaryFieldKey] = .string(primaryDNS)
+            dataPayload[baseConfig.secondaryFieldKey] = .string(secondaryDNS)
+        }
+
+        let payload = HuaweiDynamicPostRequest(
+            csrf: HuaweiCSRFPayload(csrf),
+            data: dataPayload
+        )
+
+        let (data, httpResponse) = try await performPOST(
+            path: path,
+            body: payload,
+            refererPath: "/html/advance.html"
+        )
+
+        if httpResponse.statusCode == 404 {
+            throw RouterError.sessionExpired
+        }
+        try ensureAuthenticatedResponse(data: data, response: httpResponse)
+
+        let cleanData = HuaweiJSONSanitizer.sanitize(data)
+        let rawText = String(data: cleanData, encoding: .utf8) ?? "<binary \(cleanData.count) bytes>"
+
+        let modeDesc: String
+        if let modeKey = baseConfig.modeFieldKey, let sentMode = dataPayload[modeKey] {
+            modeDesc = "\(modeKey)=\(sentMode.stringValue ?? "?")"
+        } else {
+            modeDesc = "mode=implicit"
+        }
+        let dnsDesc = baseConfig.usesCombinedDNSListField
+            ? "\(baseConfig.combinedDNSFieldKey)=\(dataPayload[baseConfig.combinedDNSFieldKey]?.stringValue ?? "")"
+            : "\(baseConfig.primaryFieldKey)=\(primaryDNS), \(baseConfig.secondaryFieldKey)=\(secondaryDNS)"
+
+        diagnostics.dnsPostRaw = "POST \(path) (HTTP \(httpResponse.statusCode))\nSent \(modeDesc), \(dnsDesc) (preserved \(dataPayload.count) total keys)\nResponse: \(String(rawText.prefix(1500)))"
+
+        if httpResponse.statusCode >= 400 {
+            throw RouterError.serverError("POST \(path) failed — HTTP \(httpResponse.statusCode): \(rawText)")
+        }
+
+        if cleanData.isEmpty {
+            return
+        }
+
+        if let decoded = try? JSONDecoder().decode(HuaweiGenericResponseDTO.self, from: cleanData) {
+            if let param = decoded.csrf_param, let token = decoded.csrf_token, !param.isEmpty, !token.isEmpty {
+                currentCSRF = CSRFTokens(param: param, token: token)
+            }
+
+            if allowCSRFRetry,
+               let category = decoded.errorCategory?.lowercased(),
+               category.contains("csrf") {
+                try await postDNSConfig(
+                    baseConfig: baseConfig,
+                    path: path,
+                    enableManual: enableManual,
+                    primaryDNS: primaryDNS,
+                    secondaryDNS: secondaryDNS,
+                    allowCSRFRetry: false
+                )
+                return
+            }
+
+            try validateGenericAPIResponse(decoded, rawBody: rawText, statusCode: httpResponse.statusCode)
+        } else {
+            try validatePlainTextErrorIfPresent(rawText, statusCode: httpResponse.statusCode)
+        }
+    }
+
     // MARK: - Private JSON & Networking Helpers
 
     private func decodeJSONObjectArray(
@@ -1445,6 +2046,7 @@ actor HuaweiRouterAPI {
         sessionCookieHeader = nil
         if !preserveDiagnostics {
             discoveredWLANBasicPath = nil
+            discoveredDNSEndpointPath = nil
             diagnostics = .empty
         }
         if let cookies = cookieStorage?.cookies {

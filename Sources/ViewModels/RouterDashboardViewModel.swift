@@ -40,12 +40,17 @@ final class RouterDashboardViewModel: ObservableObject {
     @Published var isUpdatingFilter: Bool = false
     @Published var isLoadingWiFiSettings: Bool = false
     @Published var isSavingWiFiSettings: Bool = false
+    @Published var isLoadingDNS: Bool = false
+    @Published var isApplyingDNS: Bool = false
     @Published var busyDeviceMACs: Set<String> = []
     @Published var errorMessage: String?
     @Published var wifiSettingsError: String?
+    @Published var dnsError: String?
     @Published var banner: StatusBanner?
     @Published var lastUpdated: Date?
     @Published var wifiSettingsLoaded: Bool = false
+    @Published var dnsLoaded: Bool = false
+    @Published var dnsConfig: RouterDNSConfig = .empty
     @Published var diagnostics: RouterDiagnostics = .empty
 
     let api: HuaweiRouterAPI
@@ -203,6 +208,20 @@ final class RouterDashboardViewModel: ObservableObject {
             } catch {
                 wifiSettingsError = error.localizedDescription
             }
+
+            // Preload LAN DHCP DNS settings opportunistically
+            do {
+                let dns = try await api.fetchDNSConfig()
+                dnsConfig = dns
+                dnsLoaded = true
+                dnsError = nil
+            } catch let dnsErr as RouterError {
+                if dnsErr != .sessionExpired {
+                    dnsError = dnsErr.localizedDescription
+                }
+            } catch {
+                dnsError = error.localizedDescription
+            }
         } catch let routerError as RouterError {
             handle(routerError)
         } catch {
@@ -247,6 +266,27 @@ final class RouterDashboardViewModel: ObservableObject {
 
         await syncDiagnostics()
         isLoadingWiFiSettings = false
+    }
+
+    func refreshDNSConfig() async {
+        isLoadingDNS = true
+        dnsError = nil
+
+        do {
+            dnsConfig = try await api.fetchDNSConfig()
+            dnsLoaded = true
+        } catch let routerError as RouterError {
+            if routerError == .sessionExpired {
+                onSessionExpired?()
+            } else {
+                dnsError = routerError.localizedDescription
+            }
+        } catch {
+            dnsError = error.localizedDescription
+        }
+
+        await syncDiagnostics()
+        isLoadingDNS = false
     }
 
     // MARK: - Dedicated Direct Unblock (Handles Huawei Error 40108035)
@@ -547,6 +587,65 @@ final class RouterDashboardViewModel: ObservableObject {
         }
     }
 
+    // MARK: - DNS Filter / Protection (/api/ntwk/lan_server)
+
+    @discardableResult
+    func applyDNSProfile(
+        _ profile: DNSFilterProfile,
+        customPrimary: String = "",
+        customSecondary: String = ""
+    ) async -> Bool {
+        if profile == .custom {
+            if let primaryErr = IPv4Validator.validationError(for: customPrimary, fieldLabel: "Primary DNS", isRequired: true) {
+                dnsError = primaryErr
+                showBanner(primaryErr, style: .error)
+                return false
+            }
+            if let secondaryErr = IPv4Validator.validationError(for: customSecondary, fieldLabel: "Secondary DNS", isRequired: false) {
+                dnsError = secondaryErr
+                showBanner(secondaryErr, style: .error)
+                return false
+            }
+        }
+
+        isApplyingDNS = true
+        dnsError = nil
+        defer { isApplyingDNS = false }
+
+        do {
+            let updated = try await api.updateDNSConfig(
+                profile: profile,
+                primaryDNS: customPrimary,
+                secondaryDNS: customSecondary
+            )
+            dnsConfig = updated
+            dnsLoaded = true
+            showBanner("Applied \(profile.shortTitle) on router.", style: .success)
+
+            // Wait briefly and confirm the router's saved state via fresh GET
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            if let refreshed = try? await api.fetchDNSConfig() {
+                dnsConfig = refreshed
+            }
+            await syncDiagnostics()
+            return true
+        } catch let routerError as RouterError {
+            await syncDiagnostics()
+            if routerError == .sessionExpired {
+                onSessionExpired?()
+            } else {
+                dnsError = routerError.localizedDescription
+                showBanner("Failed to apply DNS profile.", style: .error)
+            }
+            return false
+        } catch {
+            await syncDiagnostics()
+            dnsError = error.localizedDescription
+            showBanner("Failed to apply DNS profile.", style: .error)
+            return false
+        }
+    }
+
     func resetState() {
         devices = []
         wlanFilters = [
@@ -557,13 +656,18 @@ final class RouterDashboardViewModel: ObservableObject {
             .ssid1: .empty(for: .ssid1),
             .ssid2: .empty(for: .ssid2)
         ]
+        dnsConfig = .empty
         searchText = ""
         statusFilter = .all
         errorMessage = nil
         wifiSettingsError = nil
+        dnsError = nil
         banner = nil
         lastUpdated = nil
         wifiSettingsLoaded = false
+        dnsLoaded = false
+        isLoadingDNS = false
+        isApplyingDNS = false
         diagnostics = .empty
         busyDeviceMACs = []
     }
