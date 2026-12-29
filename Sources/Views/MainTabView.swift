@@ -13,11 +13,24 @@ struct MainTabView: View {
                     }
                     .tag(0)
 
+                BlockedView()
+                    .tabItem {
+                        Label("Blocked", systemImage: "hand.raised.fill")
+                    }
+                    .badge(dashboardViewModel.blockedTabBadgeCount)
+                    .tag(1)
+
                 AccessControlView()
                     .tabItem {
                         Label("Access Control", systemImage: "shield.lefthalf.filled")
                     }
-                    .tag(1)
+                    .tag(2)
+
+                WiFiSettingsView()
+                    .tabItem {
+                        Label("Wi-Fi", systemImage: "wifi")
+                    }
+                    .tag(3)
             }
 
             if let banner = dashboardViewModel.banner {

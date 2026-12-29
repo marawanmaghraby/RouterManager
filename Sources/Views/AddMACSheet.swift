@@ -2,6 +2,7 @@ import SwiftUI
 
 struct AddMACSheet: View {
     let slot: SSIDSlot
+    var ensureBlacklistActive: Bool = false
 
     @EnvironmentObject private var dashboardViewModel: RouterDashboardViewModel
     @EnvironmentObject private var nicknameStore: NicknameStore
@@ -163,7 +164,11 @@ struct AddMACSheet: View {
 
         Task {
             do {
-                try await dashboardViewModel.addMACAddress(formatted, to: slot)
+                try await dashboardViewModel.addMACAddress(
+                    formatted,
+                    to: slot,
+                    ensureBlacklistActive: ensureBlacklistActive
+                )
                 let trimmedNick = nicknameInput.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !trimmedNick.isEmpty {
                     nicknameStore.setNickname(trimmedNick, for: formatted)

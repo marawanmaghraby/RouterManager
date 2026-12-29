@@ -266,6 +266,132 @@ struct WLANFilterConfig: Hashable, Equatable, Sendable {
     }
 }
 
+// MARK: - Dynamic JSON Value (Preserves Firmware-Specific Router Fields)
+
+enum JSONValue: Codable, Equatable, Hashable, Sendable {
+    case string(String)
+    case int(Int)
+    case double(Double)
+    case bool(Bool)
+    case array([JSONValue])
+    case object([String: JSONValue])
+    case null
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        if container.decodeNil() {
+            self = .null
+        } else if let boolVal = try? container.decode(Bool.self) {
+            self = .bool(boolVal)
+        } else if let intVal = try? container.decode(Int.self) {
+            self = .int(intVal)
+        } else if let doubleVal = try? container.decode(Double.self) {
+            self = .double(doubleVal)
+        } else if let stringVal = try? container.decode(String.self) {
+            self = .string(stringVal)
+        } else if let arrayVal = try? container.decode([JSONValue].self) {
+            self = .array(arrayVal)
+        } else if let objectVal = try? container.decode([String: JSONValue].self) {
+            self = .object(objectVal)
+        } else {
+            throw DecodingError.dataCorruptedError(in: container, debugDescription: "Unsupported JSON value")
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        switch self {
+        case .string(let value):
+            try container.encode(value)
+        case .int(let value):
+            try container.encode(value)
+        case .double(let value):
+            try container.encode(value)
+        case .bool(let value):
+            try container.encode(value)
+        case .array(let value):
+            try container.encode(value)
+        case .object(let value):
+            try container.encode(value)
+        case .null:
+            try container.encodeNil()
+        }
+    }
+
+    var stringValue: String? {
+        switch self {
+        case .string(let s): return s
+        case .int(let i): return String(i)
+        case .double(let d): return String(d)
+        case .bool(let b): return b ? "true" : "false"
+        default: return nil
+        }
+    }
+
+    var intValue: Int? {
+        switch self {
+        case .int(let i): return i
+        case .double(let d): return Int(d)
+        case .string(let s): return Int(s.trimmingCharacters(in: .whitespacesAndNewlines))
+        case .bool(let b): return b ? 1 : 0
+        default: return nil
+        }
+    }
+
+    var boolValue: Bool? {
+        switch self {
+        case .bool(let b): return b
+        case .int(let i): return i != 0
+        case .string(let s):
+            switch s.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+            case "1", "true", "yes": return true
+            case "0", "false", "no": return false
+            default: return nil
+            }
+        default: return nil
+        }
+    }
+}
+
+// MARK: - WLAN Basic Settings (/api/ntwk/wlanbasic)
+
+struct WLANBasicConfig: Hashable, Equatable, Sendable {
+    var id: String
+    var ssid: String
+    var password: String
+    var isPasswordMasked: Bool
+    var maxConnectedDevices: Int
+    var isEnabled: Bool
+    var frequencyBand: String
+    var beaconType: String?
+    /// Exact password field key returned by the router (`PreSharedKey`, `KeyPassphrase`, etc.)
+    var passwordFieldKey: String
+    /// Exact max-clients field key returned by the router (`MaxAssociateNum`, `AssociateDeviceNum`, etc.)
+    var maxDevicesFieldKey: String
+    /// Full raw JSON dictionary returned by GET `/api/ntwk/wlanbasic` so untouched fields are preserved on POST
+    var rawFields: [String: JSONValue]
+
+    var ssidSlot: SSIDSlot? {
+        SSIDSlot.from(configurationID: id)
+    }
+
+    static func empty(for slot: SSIDSlot) -> WLANBasicConfig {
+        WLANBasicConfig(
+            id: slot.wlanConfigurationID,
+            ssid: "",
+            password: "",
+            isPasswordMasked: false,
+            maxConnectedDevices: 32,
+            isEnabled: true,
+            frequencyBand: "2.4GHz",
+            beaconType: nil,
+            passwordFieldKey: "PreSharedKey",
+            maxDevicesFieldKey: "MaxAssociateNum",
+            rawFields: [:]
+        )
+    }
+}
+
 // MARK: - Router Errors
 
 enum RouterError: LocalizedError, Equatable, Sendable {
@@ -280,6 +406,8 @@ enum RouterError: LocalizedError, Equatable, Sendable {
     case serverError(String)
     case invalidMACAddress
     case macAlreadyExists
+    case invalidSSID
+    case invalidWiFiPassword
     case networkError(String)
 
     var errorDescription: String? {
@@ -309,8 +437,13 @@ enum RouterError: LocalizedError, Equatable, Sendable {
             return "Please enter a valid 12-digit hexadecimal MAC address (e.g. AA:BB:CC:DD:EE:FF)."
         case .macAlreadyExists:
             return "This MAC address is already in the filter list."
+        case .invalidSSID:
+            return "Wi-Fi name (SSID) must be between 1 and 32 characters."
+        case .invalidWiFiPassword:
+            return "Wi-Fi password must be between 8 and 63 characters."
         case .networkError(let detail):
             return "Network error: \(detail)"
         }
     }
 }
+

@@ -41,6 +41,11 @@ private struct HuaweiWLANFilterPostRequest: Encodable {
     let data: DataBody
 }
 
+private struct HuaweiWLANBasicPostRequest: Encodable {
+    let csrf: HuaweiCSRFPayload
+    let data: [String: JSONValue]
+}
+
 private struct HuaweiGenericResponseDTO: Decodable {
     let errorCategory: String?
     let errcode: Int?
@@ -437,7 +442,173 @@ actor HuaweiRouterAPI {
         try await postWLANFilter(config, allowCSRFRetry: true)
     }
 
+    func fetchWLANBasicConfigs() async throws -> [SSIDSlot: WLANBasicConfig] {
+        let (data, httpResponse) = try await performGET(
+            path: "/api/ntwk/wlanbasic",
+            isXHR: true,
+            refererPath: "/html/advance.html"
+        )
+
+        try ensureAuthenticatedResponse(data: data, response: httpResponse)
+
+        let cleanData = HuaweiJSONSanitizer.sanitize(data)
+        let rawText = String(data: cleanData, encoding: .utf8) ?? "<unreadable>"
+        let decoder = JSONDecoder()
+
+        let rawObjects: [[String: JSONValue]]
+        if let array = try? decoder.decode([[String: JSONValue]].self, from: cleanData) {
+            rawObjects = array
+        } else if let object = try? decoder.decode([String: JSONValue].self, from: cleanData) {
+            if case .array(let nested)? = object["data"] {
+                rawObjects = nested.compactMap { item in
+                    if case .object(let dict) = item { return dict }
+                    return nil
+                }
+            } else if object["ID"] != nil || object["SSID"] != nil {
+                rawObjects = [object]
+            } else {
+                if let generic = try? decoder.decode(HuaweiGenericResponseDTO.self, from: cleanData) {
+                    try validateGenericAPIResponse(generic, rawBody: rawText, statusCode: httpResponse.statusCode)
+                }
+                rawObjects = []
+            }
+        } else {
+            throw RouterError.invalidResponse("Unable to parse /api/ntwk/wlanbasic (HTTP \(httpResponse.statusCode)): \(String(rawText.prefix(240)))")
+        }
+
+        var result: [SSIDSlot: WLANBasicConfig] = [
+            .ssid1: .empty(for: .ssid1),
+            .ssid2: .empty(for: .ssid2)
+        ]
+
+        let passwordCandidateKeys = ["PreSharedKey", "KeyPassphrase", "WPAPreSharedKey", "X_PreSharedKey", "WifiAuthKey", "Password"]
+        let maxDevicesCandidateKeys = ["MaxAssociateNum", "X_MaxUserNum", "AssociateDeviceNum"]
+
+        for (index, raw) in rawObjects.enumerated() {
+            let rawID = raw["ID"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let slot: SSIDSlot
+            if let id = rawID, let matched = SSIDSlot.from(configurationID: id) {
+                slot = matched
+            } else if index == 0 {
+                slot = .ssid1
+            } else if index == 1 {
+                slot = .ssid2
+            } else {
+                continue
+            }
+
+            let resolvedID = (rawID?.isEmpty == false ? rawID : nil) ?? slot.wlanConfigurationID
+            let ssid = raw["SSID"]?.stringValue ?? ""
+            let isEnabled = raw["Enable"]?.boolValue ?? true
+            let frequencyBand = raw["FrequencyBand"]?.stringValue ?? "2.4GHz"
+            let beaconType = raw["BeaconType"]?.stringValue
+
+            // Detect exact password key from router response
+            let detectedPasswordKey = passwordCandidateKeys.first { raw[$0] != nil } ?? "PreSharedKey"
+            let rawPassword = raw[detectedPasswordKey]?.stringValue ?? ""
+            let masked = rawPassword.isEmpty || rawPassword == "********" || rawPassword.allSatisfy { $0 == "*" }
+
+            // Detect exact max-devices key from router response (preferring MaxAssociateNum over AssociateDeviceNum if both exist)
+            let detectedMaxKey = maxDevicesCandidateKeys.first { raw[$0] != nil } ?? "MaxAssociateNum"
+            let rawMaxValue = raw[detectedMaxKey]?.intValue ?? 32
+            let clampedMax = min(max(rawMaxValue > 0 ? rawMaxValue : 32, 1), 32)
+
+            result[slot] = WLANBasicConfig(
+                id: resolvedID,
+                ssid: ssid,
+                password: masked ? "" : rawPassword,
+                isPasswordMasked: masked,
+                maxConnectedDevices: clampedMax,
+                isEnabled: isEnabled,
+                frequencyBand: frequencyBand,
+                beaconType: beaconType,
+                passwordFieldKey: detectedPasswordKey,
+                maxDevicesFieldKey: detectedMaxKey,
+                rawFields: raw
+            )
+        }
+
+        return result
+    }
+
+    func updateWLANBasic(_ config: WLANBasicConfig, updatePassword: Bool) async throws {
+        try await postWLANBasic(config, updatePassword: updatePassword, allowCSRFRetry: true)
+    }
+
     // MARK: - Private Networking & CSRF Helpers
+
+    private func postWLANBasic(
+        _ config: WLANBasicConfig,
+        updatePassword: Bool,
+        allowCSRFRetry: Bool
+    ) async throws {
+        let csrf = try await fetchAdvancePageCSRF()
+        currentCSRF = csrf
+
+        // Start from original GET fields so required sibling keys (Enable, BeaconType, encryption modes, etc.) are preserved
+        var dataPayload = config.rawFields
+        dataPayload["ID"] = .string(config.id)
+        dataPayload["SSID"] = .string(config.ssid)
+
+        if dataPayload["FrequencyBand"] == nil {
+            dataPayload["FrequencyBand"] = .string(config.frequencyBand.isEmpty ? "2.4GHz" : config.frequencyBand)
+        }
+        if dataPayload["Enable"] == nil {
+            dataPayload["Enable"] = .bool(config.isEnabled)
+        }
+
+        dataPayload[config.maxDevicesFieldKey] = .int(config.maxConnectedDevices)
+
+        if updatePassword {
+            dataPayload[config.passwordFieldKey] = .string(config.password)
+            // Keep alternate passphrase key in sync if the firmware returned both keys in GET
+            if dataPayload["KeyPassphrase"] != nil && config.passwordFieldKey != "KeyPassphrase" {
+                dataPayload["KeyPassphrase"] = .string(config.password)
+            }
+            if dataPayload["PreSharedKey"] != nil && config.passwordFieldKey != "PreSharedKey" {
+                dataPayload["PreSharedKey"] = .string(config.password)
+            }
+        }
+
+        let payload = HuaweiWLANBasicPostRequest(
+            csrf: HuaweiCSRFPayload(csrf),
+            data: dataPayload
+        )
+
+        let (data, httpResponse) = try await performPOST(
+            path: "/api/ntwk/wlanbasic",
+            body: payload,
+            refererPath: "/html/advance.html"
+        )
+
+        try ensureAuthenticatedResponse(data: data, response: httpResponse)
+
+        let cleanData = HuaweiJSONSanitizer.sanitize(data)
+        let rawText = String(data: cleanData, encoding: .utf8) ?? "<binary \(cleanData.count) bytes>"
+
+        if httpResponse.statusCode >= 400 {
+            throw RouterError.serverError("HTTP \(httpResponse.statusCode): \(rawText)")
+        }
+
+        if cleanData.isEmpty {
+            return
+        }
+
+        if let decoded = try? JSONDecoder().decode(HuaweiGenericResponseDTO.self, from: cleanData) {
+            if let param = decoded.csrf_param, let token = decoded.csrf_token, !param.isEmpty, !token.isEmpty {
+                currentCSRF = CSRFTokens(param: param, token: token)
+            }
+
+            if allowCSRFRetry,
+               let category = decoded.errorCategory?.lowercased(),
+               category.contains("csrf") {
+                try await postWLANBasic(config, updatePassword: updatePassword, allowCSRFRetry: false)
+                return
+            }
+
+            try validateGenericAPIResponse(decoded, rawBody: rawText, statusCode: httpResponse.statusCode)
+        }
+    }
 
     private func postWLANFilter(_ config: WLANFilterConfig, allowCSRFRetry: Bool) async throws {
         // Always re-fetch fresh CSRF tokens from /html/advance.html before every POST
@@ -465,6 +636,12 @@ actor HuaweiRouterAPI {
         try ensureAuthenticatedResponse(data: data, response: httpResponse)
 
         let cleanData = HuaweiJSONSanitizer.sanitize(data)
+        let rawText = String(data: cleanData, encoding: .utf8) ?? "<binary \(cleanData.count) bytes>"
+
+        if httpResponse.statusCode >= 400 {
+            throw RouterError.serverError("HTTP \(httpResponse.statusCode): \(rawText)")
+        }
+
         if cleanData.isEmpty {
             return
         }
@@ -482,7 +659,7 @@ actor HuaweiRouterAPI {
                 return
             }
 
-            try validateGenericAPIResponse(decoded)
+            try validateGenericAPIResponse(decoded, rawBody: rawText, statusCode: httpResponse.statusCode)
         }
     }
 
@@ -757,17 +934,57 @@ actor HuaweiRouterAPI {
         }
     }
 
-    private func validateGenericAPIResponse(_ response: HuaweiGenericResponseDTO) throws {
-        if let category = response.errorCategory?.lowercased(), !category.isEmpty, category != "ok" {
+    private func validateGenericAPIResponse(
+        _ response: HuaweiGenericResponseDTO,
+        rawBody: String? = nil,
+        statusCode: Int? = nil
+    ) throws {
+        if let category = response.errorCategory?.lowercased(),
+           !category.isEmpty,
+           category != "ok",
+           category != "none" {
             if category.contains("login") || category.contains("auth") || category.contains("session") {
                 throw RouterError.sessionExpired
             }
-            throw RouterError.serverError(response.errorCategory ?? "Unknown router error")
+            let detail = formatServerErrorDetail(
+                summary: response.errorCategory ?? "Unknown router error",
+                code: response.errcode ?? response.err,
+                statusCode: statusCode,
+                rawBody: rawBody
+            )
+            throw RouterError.serverError(detail)
         }
 
         if let code = response.errcode ?? response.err, code != 0 {
-            throw RouterError.serverError("Router returned error code \(code)")
+            let detail = formatServerErrorDetail(
+                summary: "errcode=\(code)",
+                code: code,
+                statusCode: statusCode,
+                rawBody: rawBody
+            )
+            throw RouterError.serverError(detail)
         }
+    }
+
+    private func formatServerErrorDetail(
+        summary: String,
+        code: Int?,
+        statusCode: Int?,
+        rawBody: String?
+    ) -> String {
+        var parts: [String] = []
+        if let statusCode = statusCode {
+            parts.append("HTTP \(statusCode)")
+        }
+        parts.append(summary)
+        if let code = code, !summary.contains("\(code)") {
+            parts.append("code=\(code)")
+        }
+        let header = parts.joined(separator: " • ")
+        if let raw = rawBody?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty {
+            return "\(header)\nRaw API response: \(String(raw.prefix(400)))"
+        }
+        return header
     }
 
     private func deduplicateMACFilters(_ entries: [MACFilterEntry]) -> [MACFilterEntry] {

@@ -1,0 +1,304 @@
+import SwiftUI
+import UIKit
+
+struct BlockedView: View {
+    @EnvironmentObject private var dashboardViewModel: RouterDashboardViewModel
+    @EnvironmentObject private var nicknameStore: NicknameStore
+
+    @State private var editingTarget: DeviceNicknameTarget?
+    @State private var showingAddBlockSheet: Bool = false
+
+    private var selectedSlot: SSIDSlot {
+        dashboardViewModel.selectedSSID
+    }
+
+    private var currentConfig: WLANFilterConfig {
+        dashboardViewModel.currentFilterConfig
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                // SSID Picker
+                Section {
+                    Picker("Wi-Fi SSID", selection: $dashboardViewModel.selectedSSID) {
+                        ForEach(SSIDSlot.allCases) { slot in
+                            Text(slot.displayName).tag(slot)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .listRowInsets(EdgeInsets(top: 6, leading: 0, bottom: 6, trailing: 0))
+                    .listRowBackground(Color.clear)
+
+                    statusSummaryRow
+                } header: {
+                    Text("Wi-Fi Network")
+                }
+
+                // Blocked MAC Addresses Section
+                Section {
+                    if dashboardViewModel.isLoading && currentConfig.macFilters.isEmpty {
+                        HStack(spacing: 12) {
+                            ProgressView()
+                            Text("Loading blocked devices...")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .center)
+                        .padding(.vertical, 24)
+                    } else if currentConfig.macFilters.isEmpty {
+                        EmptyStateView(
+                            systemImage: "checkmark.shield",
+                            title: "No Blocked Devices",
+                            message: "There are currently no MAC addresses in the filter list for \(selectedSlot.displayName). You can block devices from the Devices tab or add a MAC manually.",
+                            actionTitle: "Block MAC Manually"
+                        ) {
+                            showingAddBlockSheet = true
+                        }
+                        .listRowBackground(Color.clear)
+                    } else {
+                        ForEach(currentConfig.macFilters) { entry in
+                            let matchedDevice = dashboardViewModel.deviceMatching(mac: entry.macAddress)
+                            BlockedDeviceRowView(
+                                entry: entry,
+                                matchedDevice: matchedDevice,
+                                displayName: nicknameStore.displayName(
+                                    forMAC: entry.macAddress,
+                                    fallbackHostName: matchedDevice?.hostName
+                                ),
+                                hasCustomNickname: nicknameStore.hasNickname(for: entry.macAddress),
+                                isBusy: dashboardViewModel.busyDeviceMACs.contains(entry.macAddress),
+                                onTapEdit: {
+                                    editingTarget = DeviceNicknameTarget(
+                                        macAddress: entry.macAddress,
+                                        matchedDevice: matchedDevice
+                                    )
+                                },
+                                onUnblock: {
+                                    Task {
+                                        await dashboardViewModel.unblockMAC(entry.macAddress, on: selectedSlot)
+                                    }
+                                }
+                            )
+                        }
+                    }
+                } header: {
+                    HStack {
+                        Text("Blocked Devices (\(currentConfig.macFilters.count))")
+                        Spacer()
+                        if let updated = dashboardViewModel.lastUpdated {
+                            Text("Updated \(updated, style: .time)")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .textCase(nil)
+                        }
+                    }
+                } footer: {
+                    Text("Tapping Unblock removes only that MAC address and keeps Blacklist mode enabled so all other blocked devices remain blocked.")
+                }
+            }
+            .listStyle(.insetGrouped)
+            .refreshable {
+                await dashboardViewModel.refreshAll()
+            }
+            .navigationTitle("Blocked")
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    HStack(spacing: 14) {
+                        Button {
+                            Task { await dashboardViewModel.refreshFiltersOnly() }
+                        } label: {
+                            if dashboardViewModel.isUpdatingFilter {
+                                ProgressView()
+                            } else {
+                                Image(systemName: "arrow.clockwise")
+                            }
+                        }
+                        .disabled(dashboardViewModel.isUpdatingFilter)
+                        .accessibilityLabel("Refresh Blocked List")
+
+                        Button {
+                            showingAddBlockSheet = true
+                        } label: {
+                            Image(systemName: "plus")
+                        }
+                        .disabled(dashboardViewModel.isUpdatingFilter)
+                        .accessibilityLabel("Block MAC Manually")
+                    }
+                }
+            }
+            .sheet(item: $editingTarget) { target in
+                NicknameEditorSheet(target: target)
+            }
+            .sheet(isPresented: $showingAddBlockSheet) {
+                AddMACSheet(slot: selectedSlot, ensureBlacklistActive: true)
+            }
+        }
+    }
+
+    private var statusSummaryRow: some View {
+        let mode = currentConfig.mode
+        let icon: String
+        let tint: Color
+        let title: String
+        let detail: String
+
+        switch mode {
+        case .blacklist:
+            icon = "hand.raised.fill"
+            tint = .red
+            title = "\(selectedSlot.displayName): Blacklist Active"
+            detail = "\(currentConfig.macFilters.count) device\(currentConfig.macFilters.count == 1 ? "" : "s") currently blocked on this SSID."
+        case .allowAll:
+            icon = "info.circle.fill"
+            tint = .orange
+            title = "\(selectedSlot.displayName): Filter Currently Off (Allow All)"
+            detail = "Tapping Unblock will remove the selected MAC and keep Blacklist mode enabled."
+        case .whitelist:
+            icon = "exclamationmark.shield.fill"
+            tint = .purple
+            title = "\(selectedSlot.displayName): Whitelist Mode Active"
+            detail = "Entries below are currently treated as Allowed (Whitelist). Switch policy in Access Control or tap Unblock to switch back to Blacklist."
+        }
+
+        return HStack(alignment: .top, spacing: 12) {
+            Image(systemName: icon)
+                .font(.title3)
+                .foregroundStyle(tint)
+                .frame(width: 26)
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.primary)
+                Text(detail)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(.vertical, 4)
+    }
+}
+
+// MARK: - Blocked Device Row
+
+private struct BlockedDeviceRowView: View {
+    let entry: MACFilterEntry
+    let matchedDevice: RouterDevice?
+    let displayName: String
+    let hasCustomNickname: Bool
+    let isBusy: Bool
+    let onTapEdit: () -> Void
+    let onUnblock: () -> Void
+
+    private var isPrivateMAC: Bool {
+        MACAddressAnalyzer.isLocallyAdministered(entry.macAddress)
+    }
+
+    private var vendorName: String? {
+        isPrivateMAC ? nil : MACAddressAnalyzer.vendorName(for: entry.macAddress)
+    }
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 12) {
+            Button(action: onTapEdit) {
+                HStack(alignment: .top, spacing: 10) {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(Color.red.opacity(0.14))
+                        .frame(width: 36, height: 36)
+                        .overlay(
+                            Image(systemName: "hand.raised.fill")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.red)
+                        )
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 5) {
+                            Text(displayName)
+                                .font(.body.weight(.semibold))
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+
+                            if hasCustomNickname {
+                                Image(systemName: "tag.fill")
+                                    .font(.caption2)
+                                    .foregroundStyle(Color.accentColor)
+                            }
+                        }
+
+                        Text(entry.macAddress)
+                            .font(.caption.monospaced())
+                            .foregroundStyle(.secondary)
+
+                        HStack(spacing: 6) {
+                            if let host = matchedDevice?.hostName,
+                               !host.isEmpty,
+                               host != displayName {
+                                BadgePill(text: host, tint: .secondary)
+                            }
+
+                            if isPrivateMAC {
+                                BadgePill(
+                                    text: "Private MAC",
+                                    systemImage: "eye.slash.fill",
+                                    tint: .purple
+                                )
+                            } else if let vendor = vendorName {
+                                BadgePill(
+                                    text: vendor,
+                                    tint: .blue
+                                )
+                            }
+                        }
+                        .padding(.top, 1)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            // Direct Unblock Button
+            Button(action: onUnblock) {
+                Group {
+                    if isBusy {
+                        ProgressView()
+                            .controlSize(.small)
+                            .frame(minWidth: 68)
+                    } else {
+                        Text("Unblock")
+                            .font(.caption.weight(.semibold))
+                            .frame(minWidth: 68)
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+                .foregroundStyle(.green)
+                .background(
+                    Capsule()
+                        .fill(Color.green.opacity(0.15))
+                )
+            }
+            .buttonStyle(.plain)
+            .disabled(isBusy)
+            .accessibilityLabel("Unblock \(displayName)")
+        }
+        .padding(.vertical, 4)
+        .contextMenu {
+            Button(action: onTapEdit) {
+                Label("Edit Custom Nickname", systemImage: "pencil")
+            }
+
+            Button {
+                UIPasteboard.general.string = entry.macAddress
+            } label: {
+                Label("Copy MAC Address", systemImage: "doc.on.doc")
+            }
+
+            Button(action: onUnblock) {
+                Label("Unblock Device", systemImage: "checkmark.shield")
+            }
+        }
+    }
+}

@@ -1,0 +1,393 @@
+import SwiftUI
+import UIKit
+
+struct WiFiSettingsView: View {
+    @EnvironmentObject private var dashboardViewModel: RouterDashboardViewModel
+
+    @State private var selectedSlot: SSIDSlot = .ssid1
+    @State private var ssidInput: String = ""
+    @State private var passwordInput: String = ""
+    @State private var maxDevicesInput: Int = 32
+    @State private var showPassword: Bool = false
+    @State private var showSaveConfirmation: Bool = false
+    @State private var copiedError: Bool = false
+    @State private var showDiagnostics: Bool = false
+    @FocusState private var focusedField: Field?
+
+    private enum Field {
+        case ssid
+        case password
+    }
+
+    private var currentConfig: WLANBasicConfig {
+        dashboardViewModel.basicConfig(for: selectedSlot)
+    }
+
+    private var trimmedSSID: String {
+        ssidInput.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// True if the password field will be included in the POST payload.
+    private var willUpdatePassword: Bool {
+        if currentConfig.isPasswordMasked {
+            return !passwordInput.isEmpty
+        }
+        return true
+    }
+
+    private var ssidValidationError: String? {
+        if trimmedSSID.isEmpty {
+            return "Wi-Fi name (SSID) cannot be empty."
+        }
+        if trimmedSSID.count > 32 {
+            return "Wi-Fi name (SSID) must be 32 characters or fewer."
+        }
+        return nil
+    }
+
+    private var passwordValidationError: String? {
+        if currentConfig.isPasswordMasked && passwordInput.isEmpty {
+            return nil
+        }
+        if passwordInput.count < 8 {
+            return "Password must be at least 8 characters (\(passwordInput.count)/8)."
+        }
+        if passwordInput.count > 63 {
+            return "Password must be 63 characters or fewer."
+        }
+        return nil
+    }
+
+    private var hasUnsavedChanges: Bool {
+        if trimmedSSID != currentConfig.ssid { return true }
+        if maxDevicesInput != currentConfig.maxConnectedDevices { return true }
+        if currentConfig.isPasswordMasked {
+            if !passwordInput.isEmpty { return true }
+        } else {
+            if passwordInput != currentConfig.password { return true }
+        }
+        return false
+    }
+
+    private var canSave: Bool {
+        !dashboardViewModel.isLoadingWiFiSettings
+            && !dashboardViewModel.isSavingWiFiSettings
+            && ssidValidationError == nil
+            && passwordValidationError == nil
+            && hasUnsavedChanges
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                // SSID Picker Section
+                Section {
+                    Picker("Wi-Fi SSID", selection: $selectedSlot) {
+                        ForEach(SSIDSlot.allCases) { slot in
+                            Text(slot.displayName).tag(slot)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .disabled(dashboardViewModel.isSavingWiFiSettings)
+                    .listRowInsets(EdgeInsets(top: 6, leading: 0, bottom: 6, trailing: 0))
+                    .listRowBackground(Color.clear)
+                } header: {
+                    Text("Wi-Fi Network")
+                } footer: {
+                    Text("Interface: \(currentConfig.id)")
+                        .font(.caption2.monospaced())
+                }
+
+                // Exact API Error Debug Banner (when router rejects payload or GET fails)
+                if let errorText = dashboardViewModel.wifiSettingsError {
+                    Section {
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack {
+                                Label("Router API Error", systemImage: "exclamationmark.triangle.fill")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(.red)
+                                Spacer()
+                                Button {
+                                    UIPasteboard.general.string = errorText
+                                    copiedError = true
+                                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                                        copiedError = false
+                                    }
+                                } label: {
+                                    Label(copiedError ? "Copied" : "Copy", systemImage: copiedError ? "checkmark" : "doc.on.doc")
+                                        .font(.caption.weight(.medium))
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.mini)
+                            }
+
+                            Text(errorText)
+                                .font(.caption.monospaced())
+                                .foregroundStyle(.primary)
+                                .textSelection(.enabled)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .padding(.vertical, 4)
+                    }
+                }
+
+                // Main Wi-Fi Settings Form
+                if dashboardViewModel.isLoadingWiFiSettings && !dashboardViewModel.wifiSettingsLoaded {
+                    Section {
+                        HStack(spacing: 12) {
+                            ProgressView()
+                            Text("Loading Wi-Fi settings from router...")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .center)
+                        .padding(.vertical, 20)
+                    }
+                } else {
+                    Section {
+                        // Wi-Fi Name (SSID)
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack {
+                                Text("Wi-Fi Name (SSID)")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                Spacer()
+                                Text("\(trimmedSSID.count)/32")
+                                    .font(.caption2.monospacedDigit())
+                                    .foregroundStyle(trimmedSSID.count > 32 ? .red : .secondary)
+                            }
+
+                            TextField("Enter Wi-Fi network name", text: $ssidInput)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled(true)
+                                .focused($focusedField, equals: .ssid)
+                                .submitLabel(.next)
+                                .onSubmit { focusedField = .password }
+
+                            if let ssidErr = ssidValidationError {
+                                Text(ssidErr)
+                                    .font(.caption)
+                                    .foregroundStyle(.red)
+                            }
+                        }
+                        .padding(.vertical, 2)
+
+                        // Wi-Fi Password
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack {
+                                Text("Wi-Fi Password")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                Spacer()
+                                if !passwordInput.isEmpty {
+                                    Text("\(passwordInput.count) chars")
+                                        .font(.caption2.monospacedDigit())
+                                        .foregroundStyle(passwordInput.count < 8 || passwordInput.count > 63 ? .red : .green)
+                                }
+                            }
+
+                            HStack(spacing: 10) {
+                                Group {
+                                    if showPassword {
+                                        TextField(passwordPlaceholder, text: $passwordInput)
+                                            .textInputAutocapitalization(.never)
+                                            .autocorrectionDisabled(true)
+                                    } else {
+                                        SecureField(passwordPlaceholder, text: $passwordInput)
+                                    }
+                                }
+                                .focused($focusedField, equals: .password)
+                                .submitLabel(.done)
+                                .onSubmit { focusedField = nil }
+
+                                Button {
+                                    showPassword.toggle()
+                                } label: {
+                                    Image(systemName: showPassword ? "eye.slash.fill" : "eye.fill")
+                                        .foregroundStyle(.secondary)
+                                        .padding(4)
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel(showPassword ? "Hide Wi-Fi password" : "Show Wi-Fi password")
+                            }
+
+                            if let passErr = passwordValidationError {
+                                Text(passErr)
+                                    .font(.caption)
+                                    .foregroundStyle(.red)
+                            } else if currentConfig.isPasswordMasked && passwordInput.isEmpty {
+                                Text("Router hides the current password. Enter a new password (min 8 chars) to change it, or leave empty to keep the current one.")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .padding(.vertical, 2)
+                    } header: {
+                        Text("Network Name & Security")
+                    }
+
+                    // Max Connected Devices Section
+                    Section {
+                        VStack(alignment: .leading, spacing: 12) {
+                            Stepper(value: $maxDevicesInput, in: 1...32) {
+                                HStack {
+                                    Label("Max Connected Devices", systemImage: "person.3.fill")
+                                        .font(.body)
+                                    Spacer()
+                                    Text("\(maxDevicesInput)")
+                                        .font(.headline.monospacedDigit())
+                                        .foregroundStyle(Color.accentColor)
+                                }
+                            }
+
+                            HStack(spacing: 10) {
+                                Text("1")
+                                    .font(.caption2.monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                                Slider(
+                                    value: Binding(
+                                        get: { Double(maxDevicesInput) },
+                                        set: { maxDevicesInput = Int($0.rounded()) }
+                                    ),
+                                    in: 1...32,
+                                    step: 1
+                                )
+                                Text("32")
+                                    .font(.caption2.monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .padding(.vertical, 4)
+                    } header: {
+                        Text("Client Limit")
+                    } footer: {
+                        Text("Controls maximum simultaneous Wi-Fi clients allowed on \(selectedSlot.displayName) (router field: \(currentConfig.maxDevicesFieldKey)).")
+                    }
+
+                    // Save Button Section
+                    Section {
+                        Button {
+                            focusedField = nil
+                            showSaveConfirmation = true
+                        } label: {
+                            HStack(spacing: 10) {
+                                Spacer()
+                                if dashboardViewModel.isSavingWiFiSettings {
+                                    ProgressView()
+                                        .tint(.white)
+                                    Text("Applying Changes...")
+                                        .font(.headline)
+                                } else {
+                                    Image(systemName: "checkmark.circle.fill")
+                                    Text("Save Wi-Fi Settings")
+                                        .font(.headline)
+                                }
+                                Spacer()
+                            }
+                            .padding(.vertical, 6)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(!canSave)
+                        .listRowInsets(EdgeInsets(top: 6, leading: 0, bottom: 6, trailing: 0))
+                        .listRowBackground(Color.clear)
+                    }
+
+                    // Router Diagnostics (Helpful for verifying firmware field names)
+                    Section {
+                        DisclosureGroup("Router API Field Diagnostics", isExpanded: $showDiagnostics) {
+                            LabeledContent("Status", value: currentConfig.isEnabled ? "Enabled" : "Disabled")
+                            LabeledContent("Band", value: currentConfig.frequencyBand)
+                            if let beacon = currentConfig.beaconType {
+                                LabeledContent("Security Mode", value: beacon)
+                            }
+                            LabeledContent("Password Key") {
+                                Text(currentConfig.passwordFieldKey)
+                                    .font(.caption.monospaced())
+                            }
+                            LabeledContent("Max Devices Key") {
+                                Text(currentConfig.maxDevicesFieldKey)
+                                    .font(.caption.monospaced())
+                            }
+                            LabeledContent("Preserved Raw Keys", value: "\(currentConfig.rawFields.count)")
+                        }
+                        .font(.subheadline)
+                    }
+                }
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .refreshable {
+                await dashboardViewModel.refreshWiFiSettings()
+                syncDraftFromRouter()
+            }
+            .navigationTitle("Wi-Fi Settings")
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button {
+                        Task {
+                            await dashboardViewModel.refreshWiFiSettings()
+                            syncDraftFromRouter()
+                        }
+                    } label: {
+                        if dashboardViewModel.isLoadingWiFiSettings {
+                            ProgressView()
+                        } else {
+                            Image(systemName: "arrow.clockwise")
+                        }
+                    }
+                    .disabled(dashboardViewModel.isLoadingWiFiSettings || dashboardViewModel.isSavingWiFiSettings)
+                    .accessibilityLabel("Refresh Wi-Fi Settings")
+                }
+            }
+            .task {
+                if !dashboardViewModel.wifiSettingsLoaded {
+                    await dashboardViewModel.refreshWiFiSettings()
+                }
+                syncDraftFromRouter()
+            }
+            .onChange(of: selectedSlot) { _ in
+                dashboardViewModel.wifiSettingsError = nil
+                syncDraftFromRouter()
+            }
+            .onChange(of: dashboardViewModel.wlanBasicConfigs) { _ in
+                if !hasUnsavedChanges {
+                    syncDraftFromRouter()
+                }
+            }
+            // Confirmation Alert warning about brief Wi-Fi restart
+            .alert("Apply Wi-Fi Settings?", isPresented: $showSaveConfirmation) {
+                Button("Cancel", role: .cancel) {}
+                Button("Save & Restart Wi-Fi", role: .destructive) {
+                    Task {
+                        let success = await dashboardViewModel.saveWiFiSettings(
+                            for: selectedSlot,
+                            ssid: trimmedSSID,
+                            password: passwordInput,
+                            maxConnectedDevices: maxDevicesInput,
+                            updatePassword: willUpdatePassword
+                        )
+                        if success {
+                            syncDraftFromRouter()
+                        }
+                    }
+                }
+            } message: {
+                Text(
+                    "Saving changes to \(selectedSlot.displayName) (\"\(trimmedSSID)\", max \(maxDevicesInput) devices) will briefly restart the router's Wi-Fi for a few seconds. Connected devices will temporarily disconnect."
+                )
+            }
+        }
+    }
+
+    private var passwordPlaceholder: String {
+        currentConfig.isPasswordMasked
+            ? "New password (min 8 chars, optional)"
+            : "Minimum 8 characters"
+    }
+
+    private func syncDraftFromRouter() {
+        let config = dashboardViewModel.basicConfig(for: selectedSlot)
+        ssidInput = config.ssid
+        passwordInput = config.isPasswordMasked ? "" : config.password
+        maxDevicesInput = min(max(config.maxConnectedDevices, 1), 32)
+    }
+}

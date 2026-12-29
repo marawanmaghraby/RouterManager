@@ -28,16 +28,24 @@ final class RouterDashboardViewModel: ObservableObject {
         .ssid1: .empty(for: .ssid1),
         .ssid2: .empty(for: .ssid2)
     ]
+    @Published var wlanBasicConfigs: [SSIDSlot: WLANBasicConfig] = [
+        .ssid1: .empty(for: .ssid1),
+        .ssid2: .empty(for: .ssid2)
+    ]
     @Published var selectedSSID: SSIDSlot = .ssid1
     @Published var searchText: String = ""
     @Published var statusFilter: DeviceStatusFilter = .all
 
     @Published var isLoading: Bool = false
     @Published var isUpdatingFilter: Bool = false
+    @Published var isLoadingWiFiSettings: Bool = false
+    @Published var isSavingWiFiSettings: Bool = false
     @Published var busyDeviceMACs: Set<String> = []
     @Published var errorMessage: String?
+    @Published var wifiSettingsError: String?
     @Published var banner: StatusBanner?
     @Published var lastUpdated: Date?
+    @Published var wifiSettingsLoaded: Bool = false
 
     let api: HuaweiRouterAPI
     var onSessionExpired: (() -> Void)?
@@ -62,12 +70,21 @@ final class RouterDashboardViewModel: ObservableObject {
         devices.filter { isDeviceBlocked($0) }.count
     }
 
+    /// Total number of MAC addresses listed in the selected SSID's MacFilters array.
+    var blockedTabBadgeCount: Int {
+        currentFilterConfig.macFilters.count
+    }
+
     var currentFilterConfig: WLANFilterConfig {
         wlanFilters[selectedSSID] ?? .empty(for: selectedSSID)
     }
 
     func filterConfig(for slot: SSIDSlot) -> WLANFilterConfig {
         wlanFilters[slot] ?? .empty(for: slot)
+    }
+
+    func basicConfig(for slot: SSIDSlot) -> WLANBasicConfig {
+        wlanBasicConfigs[slot] ?? .empty(for: slot)
     }
 
     func filteredDevices(using nicknameStore: NicknameStore) -> [RouterDevice] {
@@ -103,11 +120,26 @@ final class RouterDashboardViewModel: ObservableObject {
         }
     }
 
+    /// Resolves which SSID slot applies to a device.
+    /// If the device is offline and its MAC is found in SSID2's filter list (and not SSID1), targets SSID2.
     func targetSSID(for device: RouterDevice) -> SSIDSlot {
-        device.connectionType.associatedSSID
+        if device.connectionType == .wifiSSID2 {
+            return .ssid2
+        }
+        if device.connectionType == .wifiSSID1 {
+            return .ssid1
+        }
+        if !device.macAddress.isEmpty {
+            let inSSID1 = filterConfig(for: .ssid1).contains(mac: device.macAddress)
+            let inSSID2 = filterConfig(for: .ssid2).contains(mac: device.macAddress)
+            if inSSID2 && !inSSID1 {
+                return .ssid2
+            }
+        }
+        return .ssid1
     }
 
-    /// Returns whether the device is currently blocked by its target SSID's MAC filter policy.
+    /// Returns whether the device is blocked (or already present in Blacklist `MacFilters`).
     func isDeviceBlocked(_ device: RouterDevice) -> Bool {
         guard !device.macAddress.isEmpty else { return false }
         let slot = targetSSID(for: device)
@@ -115,7 +147,8 @@ final class RouterDashboardViewModel: ObservableObject {
 
         switch config.mode {
         case .allowAll:
-            return false
+            // If the MAC is already stored in MacFilters under Blacklist policy, surface it as Blocked so the user can Unblock it directly
+            return config.macFilterPolicy == 0 && config.contains(mac: device.macAddress)
         case .blacklist:
             return config.contains(mac: device.macAddress)
         case .whitelist:
@@ -148,6 +181,13 @@ final class RouterDashboardViewModel: ObservableObject {
             devices = newDevices
             wlanFilters = newFilters
             lastUpdated = Date()
+
+            // Preload Wi-Fi basic settings opportunistically without blocking devices/filters
+            if let basic = try? await api.fetchWLANBasicConfigs() {
+                wlanBasicConfigs = basic
+                wifiSettingsLoaded = true
+                wifiSettingsError = nil
+            }
         } catch let routerError as RouterError {
             handle(routerError)
         } catch {
@@ -171,6 +211,60 @@ final class RouterDashboardViewModel: ObservableObject {
         isUpdatingFilter = false
     }
 
+    func refreshWiFiSettings() async {
+        isLoadingWiFiSettings = true
+        wifiSettingsError = nil
+
+        do {
+            wlanBasicConfigs = try await api.fetchWLANBasicConfigs()
+            wifiSettingsLoaded = true
+        } catch let routerError as RouterError {
+            if routerError == .sessionExpired {
+                onSessionExpired?()
+            } else {
+                wifiSettingsError = routerError.localizedDescription
+            }
+        } catch {
+            wifiSettingsError = error.localizedDescription
+        }
+
+        isLoadingWiFiSettings = false
+    }
+
+    // MARK: - Dedicated Direct Unblock (Keeps Blacklist Active)
+
+    /// Removes ONLY the specified MAC address from `MacFilters` and POSTs the remaining array
+    /// while strictly keeping `MACAddressControlEnabled: true` and `MacFilterPolicy: 0` (Blacklist).
+    func unblockMAC(_ macAddress: String, on slot: SSIDSlot) async {
+        guard let normalizedMAC = MACAddressAnalyzer.normalize(macAddress) else {
+            showBanner("Invalid MAC address format.", style: .error)
+            return
+        }
+
+        busyDeviceMACs.insert(normalizedMAC)
+        defer { busyDeviceMACs.remove(normalizedMAC) }
+
+        var config = filterConfig(for: slot)
+        config.macFilters.removeAll { $0.macAddress.caseInsensitiveCompare(normalizedMAC) == .orderedSame }
+        // CRITICAL: Always keep Blacklist mode active (MACAddressControlEnabled = true, MacFilterPolicy = 0)
+        config.macAddressControlEnabled = true
+        config.macFilterPolicy = 0
+
+        do {
+            try await api.updateWLANFilter(config)
+            wlanFilters[slot] = config
+            showBanner("Unblocked \(normalizedMAC) on \(slot.displayName).", style: .success)
+
+            if let refreshed = try? await api.fetchWLANFilterConfigs() {
+                wlanFilters = refreshed
+            }
+        } catch let routerError as RouterError {
+            handle(routerError)
+        } catch {
+            showBanner(error.localizedDescription, style: .error)
+        }
+    }
+
     // MARK: - Quick Block / Unblock from Devices Tab
 
     func toggleBlock(for device: RouterDevice) async {
@@ -179,11 +273,19 @@ final class RouterDashboardViewModel: ObservableObject {
             return
         }
 
+        let slot = targetSSID(for: device)
+        let existingConfig = filterConfig(for: slot)
+
+        // If already in MacFilters under Blacklist (or AllowAll with policy 0), use direct unblock keeping Blacklist active
+        if existingConfig.mode != .whitelist && existingConfig.contains(mac: normalizedMAC) {
+            await unblockMAC(normalizedMAC, on: slot)
+            return
+        }
+
         busyDeviceMACs.insert(normalizedMAC)
         defer { busyDeviceMACs.remove(normalizedMAC) }
 
-        let slot = targetSSID(for: device)
-        var config = filterConfig(for: slot)
+        var config = existingConfig
         let message: String
 
         switch config.mode {
@@ -197,13 +299,12 @@ final class RouterDashboardViewModel: ObservableObject {
             message = "Blocked on \(slot.displayName) (Blacklist enabled)."
 
         case .blacklist:
-            if config.contains(mac: normalizedMAC) {
-                config.macFilters.removeAll { $0.macAddress.caseInsensitiveCompare(normalizedMAC) == .orderedSame }
-                message = "Unblocked on \(slot.displayName)."
-            } else {
+            config.macAddressControlEnabled = true
+            config.macFilterPolicy = 0
+            if !config.contains(mac: normalizedMAC) {
                 config.macFilters.append(MACFilterEntry(macAddress: normalizedMAC))
-                message = "Blocked on \(slot.displayName)."
             }
+            message = "Blocked on \(slot.displayName)."
 
         case .whitelist:
             if config.contains(mac: normalizedMAC) {
@@ -220,7 +321,6 @@ final class RouterDashboardViewModel: ObservableObject {
             wlanFilters[slot] = config
             showBanner(message, style: .success)
 
-            // Re-sync with router to confirm persisted state
             if let refreshed = try? await api.fetchWLANFilterConfigs() {
                 wlanFilters = refreshed
             }
@@ -244,7 +344,6 @@ final class RouterDashboardViewModel: ObservableObject {
         defer { isUpdatingFilter = false }
 
         do {
-            // Always sends the FULL existing MacFilters array so entries are preserved
             try await api.updateWLANFilter(config)
             wlanFilters[slot] = config
             showBanner("\(slot.displayName) set to \(newMode.title).", style: .success)
@@ -259,7 +358,7 @@ final class RouterDashboardViewModel: ObservableObject {
         }
     }
 
-    func addMACAddress(_ rawMAC: String, to slot: SSIDSlot) async throws {
+    func addMACAddress(_ rawMAC: String, to slot: SSIDSlot, ensureBlacklistActive: Bool = false) async throws {
         guard let normalized = MACAddressAnalyzer.normalize(rawMAC) else {
             throw RouterError.invalidMACAddress
         }
@@ -269,8 +368,11 @@ final class RouterDashboardViewModel: ObservableObject {
             throw RouterError.macAlreadyExists
         }
 
-        // Preserve all existing entries and append the new MAC
         config.macFilters.append(MACFilterEntry(macAddress: normalized))
+        if ensureBlacklistActive {
+            config.macAddressControlEnabled = true
+            config.macFilterPolicy = 0
+        }
 
         isUpdatingFilter = true
         defer { isUpdatingFilter = false }
@@ -303,7 +405,6 @@ final class RouterDashboardViewModel: ObservableObject {
         defer { isUpdatingFilter = false }
 
         do {
-            // Send the FULL remaining MacFilters array
             try await api.updateWLANFilter(config)
             wlanFilters[slot] = config
             showBanner("Removed \(normalized) from \(slot.displayName).", style: .success)
@@ -318,32 +419,63 @@ final class RouterDashboardViewModel: ObservableObject {
         }
     }
 
-    func removeMACAddresses(at offsets: IndexSet, from slot: SSIDSlot) async {
-        var config = filterConfig(for: slot)
-        let targets = offsets.compactMap { index -> String? in
-            guard config.macFilters.indices.contains(index) else { return nil }
-            return config.macFilters[index].macAddress
+    // MARK: - Wi-Fi Settings (/api/ntwk/wlanbasic)
+
+    @discardableResult
+    func saveWiFiSettings(
+        for slot: SSIDSlot,
+        ssid: String,
+        password: String,
+        maxConnectedDevices: Int,
+        updatePassword: Bool
+    ) async -> Bool {
+        let trimmedSSID = ssid.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedSSID.isEmpty && trimmedSSID.count <= 32 else {
+            wifiSettingsError = RouterError.invalidSSID.localizedDescription
+            return false
         }
-        guard !targets.isEmpty else { return }
 
-        let targetSet = Set(targets.map { $0.uppercased() })
-        config.macFilters.removeAll { targetSet.contains($0.macAddress.uppercased()) }
+        if updatePassword {
+            guard password.count >= 8 && password.count <= 63 else {
+                wifiSettingsError = RouterError.invalidWiFiPassword.localizedDescription
+                return false
+            }
+        }
 
-        isUpdatingFilter = true
-        defer { isUpdatingFilter = false }
+        var updatedConfig = basicConfig(for: slot)
+        updatedConfig.ssid = trimmedSSID
+        updatedConfig.maxConnectedDevices = min(max(maxConnectedDevices, 1), 32)
+        if updatePassword {
+            updatedConfig.password = password
+            updatedConfig.isPasswordMasked = false
+        }
+
+        isSavingWiFiSettings = true
+        wifiSettingsError = nil
+        defer { isSavingWiFiSettings = false }
 
         do {
-            try await api.updateWLANFilter(config)
-            wlanFilters[slot] = config
-            showBanner("Removed \(targets.count) MAC entry\(targets.count == 1 ? "" : " entries") from \(slot.displayName).", style: .success)
+            try await api.updateWLANBasic(updatedConfig, updatePassword: updatePassword)
+            wlanBasicConfigs[slot] = updatedConfig
+            showBanner("Saved \(slot.displayName) Wi-Fi settings. Wi-Fi may restart briefly.", style: .success)
 
-            if let refreshed = try? await api.fetchWLANFilterConfigs() {
-                wlanFilters = refreshed
+            // Re-fetch settings after short pause if router is still reachable
+            if let refreshed = try? await api.fetchWLANBasicConfigs() {
+                wlanBasicConfigs = refreshed
             }
+            return true
         } catch let routerError as RouterError {
-            handle(routerError)
+            if routerError == .sessionExpired {
+                onSessionExpired?()
+            } else {
+                wifiSettingsError = routerError.localizedDescription
+                showBanner("Failed to save Wi-Fi settings.", style: .error)
+            }
+            return false
         } catch {
-            showBanner(error.localizedDescription, style: .error)
+            wifiSettingsError = error.localizedDescription
+            showBanner("Failed to save Wi-Fi settings.", style: .error)
+            return false
         }
     }
 
@@ -353,11 +485,17 @@ final class RouterDashboardViewModel: ObservableObject {
             .ssid1: .empty(for: .ssid1),
             .ssid2: .empty(for: .ssid2)
         ]
+        wlanBasicConfigs = [
+            .ssid1: .empty(for: .ssid1),
+            .ssid2: .empty(for: .ssid2)
+        ]
         searchText = ""
         statusFilter = .all
         errorMessage = nil
+        wifiSettingsError = nil
         banner = nil
         lastUpdated = nil
+        wifiSettingsLoaded = false
         busyDeviceMACs = []
     }
 
@@ -376,7 +514,7 @@ final class RouterDashboardViewModel: ObservableObject {
         bannerDismissTask?.cancel()
         banner = StatusBanner(message: message, style: style)
         bannerDismissTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 3_200_000_000)
+            try? await Task.sleep(nanoseconds: 3_500_000_000)
             guard !Task.isCancelled else { return }
             self?.banner = nil
         }
