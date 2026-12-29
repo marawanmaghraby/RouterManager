@@ -173,20 +173,26 @@ enum ConnectionType: Hashable, Sendable {
         }
     }
 
-    static func infer(interfaceType: String?, layer2Interface: String?) -> ConnectionType {
-        let iface = (interfaceType ?? "").lowercased()
-        let layer2 = (layer2Interface ?? "").lowercased()
+    static func infer(
+        interfaceType: String?,
+        layer2Interface: String?,
+        extraHints: [String?] = []
+    ) -> ConnectionType {
+        let allValues = ([interfaceType, layer2Interface] + extraHints)
+            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+            .filter { !$0.isEmpty }
+        let combined = allValues.joined(separator: " ")
 
-        if layer2.contains("wlanconfiguration.2") || iface.contains("ssid2") {
+        if combined.contains("wlanconfiguration.2") || combined.contains("ssid2") || combined.contains("ssid 2") || combined.contains("wlan2") {
             return .wifiSSID2
         }
-        if layer2.contains("wlanconfiguration.1") || iface.contains("ssid1") {
+        if combined.contains("wlanconfiguration.1") || combined.contains("ssid1") || combined.contains("ssid 1") || combined.contains("wlan1") {
             return .wifiSSID1
         }
-        if iface.contains("802.11") || iface.contains("wifi") || iface.contains("wi-fi") || iface.contains("wireless") || iface.contains("wlan") || layer2.contains("wlan") {
+        if combined.contains("802.11") || combined.contains("wifi") || combined.contains("wi-fi") || combined.contains("wireless") || combined.contains("wlan") || combined.contains("ssid") {
             return .wifi
         }
-        if iface.contains("ethernet") || iface.contains("lan") || layer2.contains("lanethernet") || layer2.contains("ethernet") {
+        if combined.contains("ethernet") || combined.contains("lanethernet") || combined.contains("eth") || combined.contains("lan1") || combined.contains("lan2") || combined.contains("lan3") || combined.contains("lan4") || allValues.contains("lan") {
             return .lan
         }
         return .unknown
@@ -241,6 +247,12 @@ struct WLANFilterConfig: Hashable, Equatable, Sendable {
     var macAddressControlEnabled: Bool
     var macFilterPolicy: Int
     var macFilters: [MACFilterEntry]
+    /// Exact container key detected from GET `/api/ntwk/wlanfilterone` (typically `"MacFilters"`).
+    var macFiltersFieldKey: String = "MacFilters"
+    /// Exact per-item MAC key detected from GET `/api/ntwk/wlanfilterone` (typically `"MACAddress"`).
+    var macEntryFieldKey: String = "MACAddress"
+    /// Preserved raw JSON dictionary returned by the router for this SSID.
+    var rawFields: [String: JSONValue] = [:]
 
     var ssidSlot: SSIDSlot? {
         SSIDSlot.from(configurationID: id)
@@ -368,8 +380,10 @@ struct WLANBasicConfig: Hashable, Equatable, Sendable {
     var passwordFieldKey: String
     /// Exact max-clients field key returned by the router (`MaxAssociateNum`, `AssociateDeviceNum`, etc.)
     var maxDevicesFieldKey: String
-    /// Full raw JSON dictionary returned by GET `/api/ntwk/wlanbasic` so untouched fields are preserved on POST
+    /// Full raw JSON dictionary returned by GET `/api/ntwk/WlanBasic` (or discovered endpoint) so untouched fields are preserved on POST
     var rawFields: [String: JSONValue]
+    /// Discovered router endpoint path that served this config (e.g. `/api/ntwk/WlanBasic`)
+    var endpointPath: String = "/api/ntwk/WlanBasic"
 
     var ssidSlot: SSIDSlot? {
         SSIDSlot.from(configurationID: id)
@@ -387,8 +401,35 @@ struct WLANBasicConfig: Hashable, Equatable, Sendable {
             beaconType: nil,
             passwordFieldKey: "PreSharedKey",
             maxDevicesFieldKey: "MaxAssociateNum",
-            rawFields: [:]
+            rawFields: [:],
+            endpointPath: "/api/ntwk/WlanBasic"
         )
+    }
+}
+
+extension Dictionary where Key == String, Value == JSONValue {
+    func value(forCaseInsensitiveKey target: String) -> JSONValue? {
+        if let exact = self[target] {
+            return exact
+        }
+        let lower = target.lowercased()
+        for (key, value) in self where key.lowercased() == lower {
+            return value
+        }
+        return nil
+    }
+
+    func firstValue(forCaseInsensitiveKeys candidates: [String]) -> (key: String, value: JSONValue)? {
+        for candidate in candidates {
+            if let exact = self[candidate] {
+                return (candidate, exact)
+            }
+            let lower = candidate.lowercased()
+            for (key, value) in self where key.lowercased() == lower {
+                return (key, value)
+            }
+        }
+        return nil
     }
 }
 

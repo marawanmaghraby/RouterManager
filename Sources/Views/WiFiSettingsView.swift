@@ -11,6 +11,7 @@ struct WiFiSettingsView: View {
     @State private var showPassword: Bool = false
     @State private var showSaveConfirmation: Bool = false
     @State private var copiedError: Bool = false
+    @State private var copiedDiagnostics: Bool = false
     @State private var showDiagnostics: Bool = false
     @FocusState private var focusedField: Field?
 
@@ -27,12 +28,15 @@ struct WiFiSettingsView: View {
         ssidInput.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    /// True if the password field will be included in the POST payload.
     private var willUpdatePassword: Bool {
         if currentConfig.isPasswordMasked {
             return !passwordInput.isEmpty
         }
         return true
+    }
+
+    private var shouldShowValidationErrors: Bool {
+        dashboardViewModel.wifiSettingsLoaded || !ssidInput.isEmpty || !passwordInput.isEmpty
     }
 
     private var ssidValidationError: String? {
@@ -70,7 +74,8 @@ struct WiFiSettingsView: View {
     }
 
     private var canSave: Bool {
-        !dashboardViewModel.isLoadingWiFiSettings
+        dashboardViewModel.wifiSettingsLoaded
+            && !dashboardViewModel.isLoadingWiFiSettings
             && !dashboardViewModel.isSavingWiFiSettings
             && ssidValidationError == nil
             && passwordValidationError == nil
@@ -94,19 +99,31 @@ struct WiFiSettingsView: View {
                 } header: {
                     Text("Wi-Fi Network")
                 } footer: {
-                    Text("Interface: \(currentConfig.id)")
+                    Text("Endpoint: \(currentConfig.endpointPath) • \(currentConfig.id)")
                         .font(.caption2.monospaced())
                 }
 
                 // Exact API Error Debug Banner (when router rejects payload or GET fails)
                 if let errorText = dashboardViewModel.wifiSettingsError {
                     Section {
-                        VStack(alignment: .leading, spacing: 8) {
+                        VStack(alignment: .leading, spacing: 10) {
                             HStack {
                                 Label("Router API Error", systemImage: "exclamationmark.triangle.fill")
                                     .font(.subheadline.weight(.semibold))
                                     .foregroundStyle(.red)
                                 Spacer()
+                                Button {
+                                    Task {
+                                        await dashboardViewModel.refreshWiFiSettings()
+                                        syncDraftFromRouter()
+                                    }
+                                } label: {
+                                    Label("Retry", systemImage: "arrow.clockwise")
+                                        .font(.caption.weight(.medium))
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.mini)
+
                                 Button {
                                     UIPasteboard.general.string = errorText
                                     copiedError = true
@@ -136,7 +153,7 @@ struct WiFiSettingsView: View {
                     Section {
                         HStack(spacing: 12) {
                             ProgressView()
-                            Text("Loading Wi-Fi settings from router...")
+                            Text("Discovering & loading Wi-Fi settings from router...")
                                 .font(.subheadline)
                                 .foregroundStyle(.secondary)
                         }
@@ -164,7 +181,7 @@ struct WiFiSettingsView: View {
                                 .submitLabel(.next)
                                 .onSubmit { focusedField = .password }
 
-                            if let ssidErr = ssidValidationError {
+                            if shouldShowValidationErrors, let ssidErr = ssidValidationError {
                                 Text(ssidErr)
                                     .font(.caption)
                                     .foregroundStyle(.red)
@@ -211,11 +228,11 @@ struct WiFiSettingsView: View {
                                 .accessibilityLabel(showPassword ? "Hide Wi-Fi password" : "Show Wi-Fi password")
                             }
 
-                            if let passErr = passwordValidationError {
+                            if shouldShowValidationErrors, let passErr = passwordValidationError {
                                 Text(passErr)
                                     .font(.caption)
                                     .foregroundStyle(.red)
-                            } else if currentConfig.isPasswordMasked && passwordInput.isEmpty {
+                            } else if dashboardViewModel.wifiSettingsLoaded && currentConfig.isPasswordMasked && passwordInput.isEmpty {
                                 Text("Router hides the current password. Enter a new password (min 8 chars) to change it, or leave empty to keep the current one.")
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
@@ -292,9 +309,13 @@ struct WiFiSettingsView: View {
                         .listRowBackground(Color.clear)
                     }
 
-                    // Router Diagnostics (Helpful for verifying firmware field names)
+                    // Router Diagnostics (Helpful for verifying firmware endpoint & field names)
                     Section {
                         DisclosureGroup("Router API Field Diagnostics", isExpanded: $showDiagnostics) {
+                            LabeledContent("Discovered Path") {
+                                Text(dashboardViewModel.diagnostics.wlanBasicEndpoint)
+                                    .font(.caption.monospaced())
+                            }
                             LabeledContent("Status", value: currentConfig.isEnabled ? "Enabled" : "Disabled")
                             LabeledContent("Band", value: currentConfig.frequencyBand)
                             if let beacon = currentConfig.beaconType {
@@ -309,6 +330,60 @@ struct WiFiSettingsView: View {
                                     .font(.caption.monospaced())
                             }
                             LabeledContent("Preserved Raw Keys", value: "\(currentConfig.rawFields.count)")
+
+                            if !dashboardViewModel.diagnostics.probeLog.isEmpty {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text("Endpoint Discovery Log:")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(.secondary)
+                                    Text(dashboardViewModel.diagnostics.probeLog)
+                                        .font(.caption2.monospaced())
+                                        .textSelection(.enabled)
+                                }
+                                .padding(.vertical, 2)
+                            }
+
+                            if !dashboardViewModel.diagnostics.wlanBasicGetRaw.isEmpty {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text("Raw GET Response:")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(.secondary)
+                                    Text(dashboardViewModel.diagnostics.wlanBasicGetRaw)
+                                        .font(.caption2.monospaced())
+                                        .textSelection(.enabled)
+                                }
+                                .padding(.vertical, 2)
+                            }
+
+                            if !dashboardViewModel.diagnostics.wlanBasicPostRaw.isEmpty {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text("Last POST Response:")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(.secondary)
+                                    Text(dashboardViewModel.diagnostics.wlanBasicPostRaw)
+                                        .font(.caption2.monospaced())
+                                        .textSelection(.enabled)
+                                }
+                                .padding(.vertical, 2)
+                            }
+
+                            Button {
+                                let d = dashboardViewModel.diagnostics
+                                let combined = [
+                                    "Endpoint: \(d.wlanBasicEndpoint)",
+                                    "Probe Log:\n\(d.probeLog)",
+                                    "GET:\n\(d.wlanBasicGetRaw)",
+                                    "POST:\n\(d.wlanBasicPostRaw)"
+                                ].joined(separator: "\n\n")
+                                UIPasteboard.general.string = combined
+                                copiedDiagnostics = true
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                                    copiedDiagnostics = false
+                                }
+                            } label: {
+                                Label(copiedDiagnostics ? "Copied Diagnostics" : "Copy Wi-Fi Diagnostics", systemImage: copiedDiagnostics ? "checkmark" : "doc.on.doc")
+                                    .font(.subheadline)
+                            }
                         }
                         .font(.subheadline)
                     }

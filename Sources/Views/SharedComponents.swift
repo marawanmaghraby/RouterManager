@@ -19,12 +19,13 @@ struct BadgePill: View {
                 .lineLimit(1)
         }
         .foregroundStyle(tint)
-        .padding(.horizontal, 7)
+        .padding(.horizontal, 8)
         .padding(.vertical, 3)
         .background(
             Capsule()
                 .fill(tint.opacity(0.14))
         )
+        .fixedSize(horizontal: true, vertical: false)
     }
 }
 

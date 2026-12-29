@@ -178,48 +178,92 @@ private struct DeviceRowView: View {
     let onToggleBlock: () -> Void
 
     var body: some View {
-        HStack(alignment: .center, spacing: 12) {
-            // Tappable device info area -> opens nickname editor & details
-            Button(action: onTapEdit) {
-                HStack(alignment: .top, spacing: 10) {
-                    statusIcon
+        VStack(alignment: .leading, spacing: 8) {
+            // Top Row: Icon + Device Name + Block/Unblock Button
+            HStack(alignment: .center, spacing: 10) {
+                Button(action: onTapEdit) {
+                    HStack(alignment: .center, spacing: 10) {
+                        statusIcon
 
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack(spacing: 5) {
-                            Text(displayName)
-                                .font(.body.weight(.semibold))
-                                .foregroundStyle(.primary)
-                                .lineLimit(1)
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 5) {
+                                Text(displayName)
+                                    .font(.body.weight(.semibold))
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(1)
 
-                            if hasCustomNickname {
-                                Image(systemName: "tag.fill")
-                                    .font(.caption2)
-                                    .foregroundStyle(Color.accentColor)
+                                if hasCustomNickname {
+                                    Image(systemName: "tag.fill")
+                                        .font(.caption2)
+                                        .foregroundStyle(Color.accentColor)
+                                }
                             }
-                        }
 
-                        HStack(spacing: 8) {
                             Text(device.ipAddress)
                                 .font(.caption.monospacedDigit())
                                 .foregroundStyle(.secondary)
-
-                            Text("•")
-                                .font(.caption2)
-                                .foregroundStyle(.tertiary)
-
-                            Text(device.macAddress.isEmpty ? "No MAC" : device.macAddress)
-                                .font(.caption.monospaced())
-                                .foregroundStyle(.secondary)
                                 .lineLimit(1)
                         }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
 
-                        // Badges row: connection type, vendor / Private MAC, blocked status
+                if !device.macAddress.isEmpty {
+                    Button(action: onToggleBlock) {
+                        Group {
+                            if isBusy {
+                                ProgressView()
+                                    .controlSize(.small)
+                                    .frame(minWidth: 68)
+                            } else {
+                                Text(isBlocked ? "Unblock" : "Block")
+                                    .font(.caption.weight(.semibold))
+                                    .frame(minWidth: 68)
+                            }
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 7)
+                        .foregroundStyle(isBlocked ? Color.green : Color.red)
+                        .background(
+                            Capsule()
+                                .fill((isBlocked ? Color.green : Color.red).opacity(0.16))
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .fixedSize()
+                    .disabled(isBusy)
+                    .accessibilityLabel(isBlocked ? "Unblock \(displayName) on \(targetSSID.displayName)" : "Block \(displayName) on \(targetSSID.displayName)")
+                }
+            }
+
+            // Bottom Row: Full MAC address + non-truncating Badges
+            Button(action: onTapEdit) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(device.macAddress.isEmpty ? "No MAC Address" : device.macAddress)
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+
+                    ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 6) {
-                            BadgePill(
-                                text: device.connectionType.shortBadge,
-                                systemImage: device.connectionType.systemImage,
-                                tint: device.connectionType.isWiFi ? .blue : .teal
-                            )
+                            if isBlocked {
+                                BadgePill(
+                                    text: "Blocked",
+                                    systemImage: "hand.raised.fill",
+                                    tint: .red
+                                )
+                            }
+
+                            if device.connectionType != .unknown {
+                                BadgePill(
+                                    text: device.connectionType.shortBadge,
+                                    systemImage: device.connectionType.systemImage,
+                                    tint: device.connectionType.isWiFi ? .blue : .teal
+                                )
+                            }
 
                             if device.isPrivateMAC {
                                 BadgePill(
@@ -233,49 +277,14 @@ private struct DeviceRowView: View {
                                     tint: .secondary
                                 )
                             }
-
-                            if isBlocked {
-                                BadgePill(
-                                    text: "Blocked",
-                                    systemImage: "hand.raised.fill",
-                                    tint: .red
-                                )
-                            }
                         }
-                        .padding(.top, 2)
                     }
                 }
+                .padding(.leading, 46)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-
-            // Quick Block / Unblock Button
-            if !device.macAddress.isEmpty {
-                Button(action: onToggleBlock) {
-                    Group {
-                        if isBusy {
-                            ProgressView()
-                                .controlSize(.small)
-                                .frame(minWidth: 66)
-                        } else {
-                            Text(isBlocked ? "Unblock" : "Block")
-                                .font(.caption.weight(.semibold))
-                                .frame(minWidth: 66)
-                        }
-                    }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 7)
-                    .foregroundStyle(isBlocked ? Color.green : Color.red)
-                    .background(
-                        Capsule()
-                            .fill((isBlocked ? Color.green : Color.red).opacity(0.14))
-                    )
-                }
-                .buttonStyle(.plain)
-                .disabled(isBusy)
-                .accessibilityLabel(isBlocked ? "Unblock \(displayName) on \(targetSSID.displayName)" : "Block \(displayName) on \(targetSSID.displayName)")
-            }
         }
         .padding(.vertical, 4)
         .contextMenu {
@@ -308,7 +317,7 @@ private struct DeviceRowView: View {
         ZStack(alignment: .bottomTrailing) {
             RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .fill(device.isActive ? Color.accentColor.opacity(0.14) : Color.secondary.opacity(0.12))
-                .frame(width: 38, height: 38)
+                .frame(width: 36, height: 36)
                 .overlay(
                     Image(systemName: device.connectionType.systemImage)
                         .font(.subheadline.weight(.semibold))

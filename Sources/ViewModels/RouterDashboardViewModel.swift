@@ -46,6 +46,7 @@ final class RouterDashboardViewModel: ObservableObject {
     @Published var banner: StatusBanner?
     @Published var lastUpdated: Date?
     @Published var wifiSettingsLoaded: Bool = false
+    @Published var diagnostics: RouterDiagnostics = .empty
 
     let api: HuaweiRouterAPI
     var onSessionExpired: (() -> Void)?
@@ -67,7 +68,9 @@ final class RouterDashboardViewModel: ObservableObject {
     }
 
     var blockedDevicesCount: Int {
-        devices.filter { isDeviceBlocked($0) }.count
+        let deviceBlocked = devices.filter { isDeviceBlocked($0) }.count
+        let filterCount = currentFilterConfig.mode == .whitelist ? deviceBlocked : currentFilterConfig.macFilters.count
+        return max(deviceBlocked, filterCount)
     }
 
     /// Total number of MAC addresses listed in the selected SSID's MacFilters array.
@@ -147,7 +150,6 @@ final class RouterDashboardViewModel: ObservableObject {
 
         switch config.mode {
         case .allowAll:
-            // If the MAC is already stored in MacFilters under Blacklist policy, surface it as Blocked so the user can Unblock it directly
             return config.macFilterPolicy == 0 && config.contains(mac: device.macAddress)
         case .blacklist:
             return config.contains(mac: device.macAddress)
@@ -182,11 +184,18 @@ final class RouterDashboardViewModel: ObservableObject {
             wlanFilters = newFilters
             lastUpdated = Date()
 
-            // Preload Wi-Fi basic settings opportunistically without blocking devices/filters
-            if let basic = try? await api.fetchWLANBasicConfigs() {
+            // Preload Wi-Fi basic settings opportunistically
+            do {
+                let basic = try await api.fetchWLANBasicConfigs()
                 wlanBasicConfigs = basic
                 wifiSettingsLoaded = true
                 wifiSettingsError = nil
+            } catch let basicError as RouterError {
+                if basicError != .sessionExpired {
+                    wifiSettingsError = basicError.localizedDescription
+                }
+            } catch {
+                wifiSettingsError = error.localizedDescription
             }
         } catch let routerError as RouterError {
             handle(routerError)
@@ -194,6 +203,7 @@ final class RouterDashboardViewModel: ObservableObject {
             errorMessage = error.localizedDescription
         }
 
+        await syncDiagnostics()
         isLoading = false
     }
 
@@ -208,6 +218,7 @@ final class RouterDashboardViewModel: ObservableObject {
         } catch {
             errorMessage = error.localizedDescription
         }
+        await syncDiagnostics()
         isUpdatingFilter = false
     }
 
@@ -228,6 +239,7 @@ final class RouterDashboardViewModel: ObservableObject {
             wifiSettingsError = error.localizedDescription
         }
 
+        await syncDiagnostics()
         isLoadingWiFiSettings = false
     }
 
@@ -255,6 +267,8 @@ final class RouterDashboardViewModel: ObservableObject {
             wlanFilters[slot] = config
             showBanner("Unblocked \(normalizedMAC) on \(slot.displayName).", style: .success)
 
+            // Brief delay so Huawei HG630 V2 commits the updated filter list before re-reading
+            try? await Task.sleep(nanoseconds: 450_000_000)
             if let refreshed = try? await api.fetchWLANFilterConfigs() {
                 wlanFilters = refreshed
             }
@@ -263,6 +277,8 @@ final class RouterDashboardViewModel: ObservableObject {
         } catch {
             showBanner(error.localizedDescription, style: .error)
         }
+
+        await syncDiagnostics()
     }
 
     // MARK: - Quick Block / Unblock from Devices Tab
@@ -290,7 +306,6 @@ final class RouterDashboardViewModel: ObservableObject {
 
         switch config.mode {
         case .allowAll:
-            // Turn on Blacklist mode while preserving any pre-existing entries
             config.macAddressControlEnabled = true
             config.macFilterPolicy = 0
             if !config.contains(mac: normalizedMAC) {
@@ -321,6 +336,7 @@ final class RouterDashboardViewModel: ObservableObject {
             wlanFilters[slot] = config
             showBanner(message, style: .success)
 
+            try? await Task.sleep(nanoseconds: 450_000_000)
             if let refreshed = try? await api.fetchWLANFilterConfigs() {
                 wlanFilters = refreshed
             }
@@ -329,6 +345,8 @@ final class RouterDashboardViewModel: ObservableObject {
         } catch {
             showBanner(error.localizedDescription, style: .error)
         }
+
+        await syncDiagnostics()
     }
 
     // MARK: - Access Control Management
@@ -348,6 +366,7 @@ final class RouterDashboardViewModel: ObservableObject {
             wlanFilters[slot] = config
             showBanner("\(slot.displayName) set to \(newMode.title).", style: .success)
 
+            try? await Task.sleep(nanoseconds: 450_000_000)
             if let refreshed = try? await api.fetchWLANFilterConfigs() {
                 wlanFilters = refreshed
             }
@@ -356,6 +375,8 @@ final class RouterDashboardViewModel: ObservableObject {
         } catch {
             showBanner(error.localizedDescription, style: .error)
         }
+
+        await syncDiagnostics()
     }
 
     func addMACAddress(_ rawMAC: String, to slot: SSIDSlot, ensureBlacklistActive: Bool = false) async throws {
@@ -382,10 +403,13 @@ final class RouterDashboardViewModel: ObservableObject {
             wlanFilters[slot] = config
             showBanner("Added \(normalized) to \(slot.displayName).", style: .success)
 
+            try? await Task.sleep(nanoseconds: 450_000_000)
             if let refreshed = try? await api.fetchWLANFilterConfigs() {
                 wlanFilters = refreshed
             }
+            await syncDiagnostics()
         } catch let routerError as RouterError {
+            await syncDiagnostics()
             if routerError == .sessionExpired {
                 onSessionExpired?()
             }
@@ -409,6 +433,7 @@ final class RouterDashboardViewModel: ObservableObject {
             wlanFilters[slot] = config
             showBanner("Removed \(normalized) from \(slot.displayName).", style: .success)
 
+            try? await Task.sleep(nanoseconds: 450_000_000)
             if let refreshed = try? await api.fetchWLANFilterConfigs() {
                 wlanFilters = refreshed
             }
@@ -417,9 +442,11 @@ final class RouterDashboardViewModel: ObservableObject {
         } catch {
             showBanner(error.localizedDescription, style: .error)
         }
+
+        await syncDiagnostics()
     }
 
-    // MARK: - Wi-Fi Settings (/api/ntwk/wlanbasic)
+    // MARK: - Wi-Fi Settings (/api/ntwk/WlanBasic)
 
     @discardableResult
     func saveWiFiSettings(
@@ -459,12 +486,14 @@ final class RouterDashboardViewModel: ObservableObject {
             wlanBasicConfigs[slot] = updatedConfig
             showBanner("Saved \(slot.displayName) Wi-Fi settings. Wi-Fi may restart briefly.", style: .success)
 
-            // Re-fetch settings after short pause if router is still reachable
+            try? await Task.sleep(nanoseconds: 500_000_000)
             if let refreshed = try? await api.fetchWLANBasicConfigs() {
                 wlanBasicConfigs = refreshed
             }
+            await syncDiagnostics()
             return true
         } catch let routerError as RouterError {
+            await syncDiagnostics()
             if routerError == .sessionExpired {
                 onSessionExpired?()
             } else {
@@ -473,6 +502,7 @@ final class RouterDashboardViewModel: ObservableObject {
             }
             return false
         } catch {
+            await syncDiagnostics()
             wifiSettingsError = error.localizedDescription
             showBanner("Failed to save Wi-Fi settings.", style: .error)
             return false
@@ -496,10 +526,15 @@ final class RouterDashboardViewModel: ObservableObject {
         banner = nil
         lastUpdated = nil
         wifiSettingsLoaded = false
+        diagnostics = .empty
         busyDeviceMACs = []
     }
 
     // MARK: - Helpers
+
+    private func syncDiagnostics() async {
+        diagnostics = await api.getDiagnostics()
+    }
 
     private func handle(_ error: RouterError) {
         if error == .sessionExpired {

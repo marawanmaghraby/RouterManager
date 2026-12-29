@@ -7,6 +7,8 @@ struct BlockedView: View {
 
     @State private var editingTarget: DeviceNicknameTarget?
     @State private var showingAddBlockSheet: Bool = false
+    @State private var showDebugLog: Bool = false
+    @State private var copiedDebug: Bool = false
 
     private var selectedSlot: SSIDSlot {
         dashboardViewModel.selectedSSID
@@ -95,6 +97,60 @@ struct BlockedView: View {
                     }
                 } footer: {
                     Text("Tapping Unblock removes only that MAC address and keeps Blacklist mode enabled so all other blocked devices remain blocked.")
+                }
+
+                // Collapsible Router Filter Debug Log
+                Section {
+                    DisclosureGroup("Router Filter Diagnostics", isExpanded: $showDebugLog) {
+                        LabeledContent("Container Key") {
+                            Text(currentConfig.macFiltersFieldKey)
+                                .font(.caption.monospaced())
+                        }
+                        LabeledContent("Entry MAC Key") {
+                            Text(currentConfig.macEntryFieldKey)
+                                .font(.caption.monospaced())
+                        }
+
+                        if !dashboardViewModel.diagnostics.wlanFilterGetRaw.isEmpty {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("GET /api/ntwk/wlanfilterone:")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.secondary)
+                                Text(dashboardViewModel.diagnostics.wlanFilterGetRaw)
+                                    .font(.caption2.monospaced())
+                                    .textSelection(.enabled)
+                            }
+                            .padding(.vertical, 2)
+                        }
+
+                        if !dashboardViewModel.diagnostics.wlanFilterPostRaw.isEmpty {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("Last POST /api/ntwk/wlanfilterone:")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.secondary)
+                                Text(dashboardViewModel.diagnostics.wlanFilterPostRaw)
+                                    .font(.caption2.monospaced())
+                                    .textSelection(.enabled)
+                            }
+                            .padding(.vertical, 2)
+                        }
+
+                        Button {
+                            let combined = [
+                                "GET /api/ntwk/wlanfilterone:\n\(dashboardViewModel.diagnostics.wlanFilterGetRaw)",
+                                "POST /api/ntwk/wlanfilterone:\n\(dashboardViewModel.diagnostics.wlanFilterPostRaw)"
+                            ].joined(separator: "\n\n")
+                            UIPasteboard.general.string = combined
+                            copiedDebug = true
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                                copiedDebug = false
+                            }
+                        } label: {
+                            Label(copiedDebug ? "Copied Debug Info" : "Copy Filter Debug Info", systemImage: copiedDebug ? "checkmark" : "doc.on.doc")
+                                .font(.subheadline)
+                        }
+                    }
+                    .font(.subheadline)
                 }
             }
             .listStyle(.insetGrouped)
@@ -201,88 +257,96 @@ private struct BlockedDeviceRowView: View {
     }
 
     var body: some View {
-        HStack(alignment: .center, spacing: 12) {
-            Button(action: onTapEdit) {
-                HStack(alignment: .top, spacing: 10) {
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill(Color.red.opacity(0.14))
-                        .frame(width: 36, height: 36)
-                        .overlay(
-                            Image(systemName: "hand.raised.fill")
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(.red)
-                        )
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .center, spacing: 10) {
+                Button(action: onTapEdit) {
+                    HStack(alignment: .center, spacing: 10) {
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(Color.red.opacity(0.14))
+                            .frame(width: 36, height: 36)
+                            .overlay(
+                                Image(systemName: "hand.raised.fill")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(.red)
+                            )
 
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack(spacing: 5) {
-                            Text(displayName)
-                                .font(.body.weight(.semibold))
-                                .foregroundStyle(.primary)
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 5) {
+                                Text(displayName)
+                                    .font(.body.weight(.semibold))
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(1)
+
+                                if hasCustomNickname {
+                                    Image(systemName: "tag.fill")
+                                        .font(.caption2)
+                                        .foregroundStyle(Color.accentColor)
+                                }
+                            }
+
+                            Text(entry.macAddress)
+                                .font(.caption.monospaced())
+                                .foregroundStyle(.secondary)
                                 .lineLimit(1)
-
-                            if hasCustomNickname {
-                                Image(systemName: "tag.fill")
-                                    .font(.caption2)
-                                    .foregroundStyle(Color.accentColor)
-                            }
+                                .minimumScaleFactor(0.85)
                         }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
 
-                        Text(entry.macAddress)
-                            .font(.caption.monospaced())
-                            .foregroundStyle(.secondary)
-
-                        HStack(spacing: 6) {
-                            if let host = matchedDevice?.hostName,
-                               !host.isEmpty,
-                               host != displayName {
-                                BadgePill(text: host, tint: .secondary)
-                            }
-
-                            if isPrivateMAC {
-                                BadgePill(
-                                    text: "Private MAC",
-                                    systemImage: "eye.slash.fill",
-                                    tint: .purple
-                                )
-                            } else if let vendor = vendorName {
-                                BadgePill(
-                                    text: vendor,
-                                    tint: .blue
-                                )
-                            }
+                // Direct Unblock Button
+                Button(action: onUnblock) {
+                    Group {
+                        if isBusy {
+                            ProgressView()
+                                .controlSize(.small)
+                                .frame(minWidth: 68)
+                        } else {
+                            Text("Unblock")
+                                .font(.caption.weight(.semibold))
+                                .frame(minWidth: 68)
                         }
-                        .padding(.top, 1)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 7)
+                    .foregroundStyle(.green)
+                    .background(
+                        Capsule()
+                            .fill(Color.green.opacity(0.16))
+                    )
+                }
+                .buttonStyle(.plain)
+                .fixedSize()
+                .disabled(isBusy)
+                .accessibilityLabel("Unblock \(displayName)")
+            }
+
+            // Badges Row
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    if let host = matchedDevice?.hostName,
+                       !host.isEmpty,
+                       host != displayName {
+                        BadgePill(text: host, tint: .secondary)
+                    }
+
+                    if isPrivateMAC {
+                        BadgePill(
+                            text: "Private MAC",
+                            systemImage: "eye.slash.fill",
+                            tint: .purple
+                        )
+                    } else if let vendor = vendorName {
+                        BadgePill(
+                            text: vendor,
+                            tint: .blue
+                        )
                     }
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-
-            // Direct Unblock Button
-            Button(action: onUnblock) {
-                Group {
-                    if isBusy {
-                        ProgressView()
-                            .controlSize(.small)
-                            .frame(minWidth: 68)
-                    } else {
-                        Text("Unblock")
-                            .font(.caption.weight(.semibold))
-                            .frame(minWidth: 68)
-                    }
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 7)
-                .foregroundStyle(.green)
-                .background(
-                    Capsule()
-                        .fill(Color.green.opacity(0.15))
-                )
-            }
-            .buttonStyle(.plain)
-            .disabled(isBusy)
-            .accessibilityLabel("Unblock \(displayName)")
+            .padding(.leading, 46)
         }
         .padding(.vertical, 4)
         .contextMenu {
