@@ -41,6 +41,8 @@ struct RouterManagerApp: App {
 struct RootView: View {
     @EnvironmentObject private var authViewModel: AuthViewModel
     @EnvironmentObject private var dashboardViewModel: RouterDashboardViewModel
+    @EnvironmentObject private var customDNSStore: CustomDNSStore
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         Group {
@@ -53,5 +55,29 @@ struct RootView: View {
             }
         }
         .animation(.easeInOut(duration: 0.25), value: authViewModel.isAuthenticated)
+        .task {
+            await customDNSStore.autoLinkNextDNSIfNeeded(
+                knownRouterProfile: dashboardViewModel.dnsLoaded ? dashboardViewModel.dnsConfig.activeProfile : nil
+            )
+        }
+        .onChange(of: scenePhase) { newPhase in
+            if newPhase == .active {
+                Task {
+                    await customDNSStore.autoLinkNextDNSIfNeeded(
+                        knownRouterProfile: dashboardViewModel.dnsLoaded ? dashboardViewModel.dnsConfig.activeProfile : nil
+                    )
+                }
+            }
+        }
+        .onChange(of: dashboardViewModel.dnsConfig) { newConfig in
+            guard dashboardViewModel.dnsLoaded else { return }
+            let isCustom = (newConfig.activeProfile == .custom)
+            customDNSStore.setCustomDNSSelected(isCustom)
+            if isCustom {
+                Task {
+                    await customDNSStore.autoLinkNextDNSIfNeeded(knownRouterProfile: .custom)
+                }
+            }
+        }
     }
 }

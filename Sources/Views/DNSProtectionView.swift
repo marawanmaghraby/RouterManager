@@ -8,6 +8,8 @@ struct DNSProtectionView: View {
     @State private var selectedProfile: DNSFilterProfile = .auto
     @State private var customPrimaryInput: String = ""
     @State private var customSecondaryInput: String = ""
+    @State private var nextDNSURLInput: String = ""
+    @State private var showNextDNSURL: Bool = false
     @State private var showDiagnostics: Bool = false
     @State private var copiedError: Bool = false
     @State private var copiedDiagnostics: Bool = false
@@ -17,6 +19,7 @@ struct DNSProtectionView: View {
     private enum Field {
         case primaryDNS
         case secondaryDNS
+        case nextDNSURL
     }
 
     private var activeConfig: RouterDNSConfig {
@@ -33,6 +36,14 @@ struct DNSProtectionView: View {
 
     private var secondaryValidationError: String? {
         IPv4Validator.validationError(for: customSecondaryInput, fieldLabel: "Secondary DNS", isRequired: false)
+    }
+
+    private var nextDNSURLValidationError: String? {
+        CustomDNSStore.nextDNSValidationError(for: nextDNSURLInput, isRequired: false)
+    }
+
+    private var isNextDNSURLValid: Bool {
+        CustomDNSStore.validatedNextDNSURL(nextDNSURLInput) != nil
     }
 
     private var isCustomInputValid: Bool {
@@ -228,6 +239,127 @@ struct DNSProtectionView: View {
                         } footer: {
                             Text("Great for NextDNS, Gambling Block, or Cloudflare Family (1.1.1.3 / 1.0.0.3). Saved locally on your iPhone and applied in one tap.")
                         }
+
+                        // NextDNS Linked IP (For Dynamic IP) Subsection
+                        Section {
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack {
+                                    Text("NextDNS Update URL")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                    Spacer()
+                                    if isNextDNSURLValid {
+                                        Label("Valid", systemImage: "checkmark.circle.fill")
+                                            .font(.caption2.weight(.semibold))
+                                            .foregroundStyle(.green)
+                                    }
+                                }
+
+                                HStack(spacing: 8) {
+                                    Group {
+                                        if showNextDNSURL {
+                                            TextField("https://link-ip.nextdns.io/...", text: $nextDNSURLInput)
+                                                .keyboardType(.URL)
+                                                .textInputAutocapitalization(.never)
+                                                .autocorrectionDisabled(true)
+                                        } else {
+                                            SecureField("https://link-ip.nextdns.io/...", text: $nextDNSURLInput)
+                                                .textInputAutocapitalization(.never)
+                                                .autocorrectionDisabled(true)
+                                        }
+                                    }
+                                    .font(.footnote.monospaced())
+                                    .focused($focusedField, equals: .nextDNSURL)
+                                    .submitLabel(.done)
+                                    .onSubmit {
+                                        focusedField = nil
+                                        saveNextDNSURLIfValid()
+                                    }
+
+                                    Button {
+                                        showNextDNSURL.toggle()
+                                    } label: {
+                                        Image(systemName: showNextDNSURL ? "eye.slash.fill" : "eye.fill")
+                                            .foregroundStyle(.secondary)
+                                            .padding(4)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityLabel(showNextDNSURL ? "Hide NextDNS Update URL" : "Show NextDNS Update URL")
+                                }
+
+                                if let err = nextDNSURLValidationError {
+                                    Text(err)
+                                        .font(.caption)
+                                        .foregroundStyle(.red)
+                                }
+                            }
+                            .padding(.vertical, 2)
+
+                            HStack(spacing: 10) {
+                                Button {
+                                    focusedField = nil
+                                    triggerManualNextDNSLink()
+                                } label: {
+                                    HStack(spacing: 6) {
+                                        if customDNSStore.isLinkingNextDNS {
+                                            ProgressView()
+                                                .controlSize(.small)
+                                            Text("Linking IP...")
+                                                .font(.subheadline.weight(.semibold))
+                                        } else {
+                                            Image(systemName: "link")
+                                            Text("Link IP Now")
+                                                .font(.subheadline.weight(.semibold))
+                                        }
+                                    }
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 4)
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .tint(.purple)
+                                .disabled(!isNextDNSURLValid || customDNSStore.isLinkingNextDNS)
+                            }
+                            .padding(.vertical, 2)
+
+                            Toggle(isOn: $customDNSStore.autoLinkOnAppOpen) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("Auto-Link IP on App Open")
+                                        .font(.subheadline.weight(.medium))
+                                    Text("Silently refreshes your public IP on launch/foreground (max once every 5 min).")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            .disabled(!isNextDNSURLValid && !customDNSStore.hasValidNextDNSUpdateURL)
+
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "clock")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                    Text("Last Linked: \(customDNSStore.formattedLastLinkedDate)")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+
+                                if !customDNSStore.lastLinkStatus.isEmpty {
+                                    HStack(alignment: .top, spacing: 6) {
+                                        Image(systemName: customDNSStore.lastLinkSucceeded ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                                            .font(.caption)
+                                            .foregroundStyle(customDNSStore.lastLinkSucceeded ? .green : .red)
+                                        Text(customDNSStore.lastLinkStatus)
+                                            .font(.caption.weight(.medium))
+                                            .foregroundStyle(customDNSStore.lastLinkSucceeded ? .green : .red)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                    }
+                                }
+                            }
+                            .padding(.vertical, 2)
+                        } header: {
+                            Text("NextDNS Linked IP (For Dynamic IP)")
+                        } footer: {
+                            Text("Stored locally on your iPhone only. Find your Update URL in NextDNS → Setup → Linked IP → Show advanced options.")
+                        }
                     }
 
                     // Primary Apply Button Section
@@ -388,6 +520,14 @@ struct DNSProtectionView: View {
             }
             .onChange(of: dashboardViewModel.dnsConfig) { _ in
                 syncFromRouter(forceSelection: false)
+            }
+            .onChange(of: nextDNSURLInput) { newValue in
+                let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                if trimmed.isEmpty {
+                    customDNSStore.saveNextDNSUpdateURL("")
+                } else if CustomDNSStore.validatedNextDNSURL(trimmed) != nil {
+                    customDNSStore.saveNextDNSUpdateURL(trimmed)
+                }
             }
         }
     }
@@ -591,18 +731,50 @@ struct DNSProtectionView: View {
         if customSecondaryInput.isEmpty && !customDNSStore.secondaryDNS.isEmpty {
             customSecondaryInput = customDNSStore.secondaryDNS
         }
+        if nextDNSURLInput.isEmpty && !customDNSStore.nextDNSUpdateURL.isEmpty {
+            nextDNSURLInput = customDNSStore.nextDNSUpdateURL
+        }
     }
 
     private func syncFromRouter(forceSelection: Bool) {
         if forceSelection {
             selectedProfile = activeProfile
         }
+        if dashboardViewModel.dnsLoaded {
+            customDNSStore.setCustomDNSSelected(activeProfile == .custom)
+        }
         // If router is currently using a custom DNS IP and user hasn't saved one locally yet, pre-fill it for convenience
         if activeProfile == .custom && customPrimaryInput.isEmpty && !activeConfig.cleanedPrimaryDNS.isEmpty {
             customPrimaryInput = activeConfig.cleanedPrimaryDNS
             customSecondaryInput = activeConfig.cleanedSecondaryDNS
-        } else {
-            loadSavedCustomInputsIfEmpty()
+        }
+        loadSavedCustomInputsIfEmpty()
+    }
+
+    private func saveNextDNSURLIfValid() {
+        let trimmed = nextDNSURLInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            customDNSStore.saveNextDNSUpdateURL("")
+            nextDNSURLInput = ""
+        } else if CustomDNSStore.validatedNextDNSURL(trimmed) != nil {
+            customDNSStore.saveNextDNSUpdateURL(trimmed)
+            nextDNSURLInput = customDNSStore.nextDNSUpdateURL
+        }
+    }
+
+    private func triggerManualNextDNSLink() {
+        guard isNextDNSURLValid else { return }
+        let urlString = nextDNSURLInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        customDNSStore.saveNextDNSUpdateURL(urlString)
+        nextDNSURLInput = customDNSStore.nextDNSUpdateURL
+
+        Task {
+            let success = await customDNSStore.linkNextDNSIP(using: urlString)
+            if success {
+                dashboardViewModel.showBanner(customDNSStore.lastLinkStatus, style: .success)
+            } else {
+                dashboardViewModel.showBanner(customDNSStore.lastLinkStatus, style: .error)
+            }
         }
     }
 
@@ -611,6 +783,7 @@ struct DNSProtectionView: View {
         customDNSStore.save(primary: customPrimaryInput, secondary: customSecondaryInput)
         customPrimaryInput = customDNSStore.primaryDNS
         customSecondaryInput = customDNSStore.secondaryDNS
+        saveNextDNSURLIfValid()
         dashboardViewModel.showBanner("Saved Custom DNS locally.", style: .success)
     }
 
@@ -620,6 +793,7 @@ struct DNSProtectionView: View {
             customDNSStore.save(primary: customPrimaryInput, secondary: customSecondaryInput)
             customPrimaryInput = customDNSStore.primaryDNS
             customSecondaryInput = customDNSStore.secondaryDNS
+            saveNextDNSURLIfValid()
         }
 
         let targetProfile = selectedProfile
@@ -633,6 +807,7 @@ struct DNSProtectionView: View {
                 customSecondary: targetSecondary
             )
             if success {
+                customDNSStore.setCustomDNSSelected(targetProfile == .custom)
                 syncFromRouter(forceSelection: true)
             }
         }
