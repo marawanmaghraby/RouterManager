@@ -42,15 +42,29 @@ final class RouterDashboardViewModel: ObservableObject {
     @Published var isSavingWiFiSettings: Bool = false
     @Published var isLoadingDNS: Bool = false
     @Published var isApplyingDNS: Bool = false
+    @Published var isLoadingVDSL: Bool = false
+    @Published var isRunningPing: Bool = false
+    @Published var isRunningMaintenance: Bool = false
+    @Published var maintenanceActionLabel: String = ""
+    @Published var isLoadingLeases: Bool = false
+    @Published var isSavingLease: Bool = false
+    @Published var isLoadingLogs: Bool = false
     @Published var busyDeviceMACs: Set<String> = []
     @Published var errorMessage: String?
     @Published var wifiSettingsError: String?
     @Published var dnsError: String?
+    @Published var vdslError: String?
+    @Published var logsError: String?
     @Published var banner: StatusBanner?
     @Published var lastUpdated: Date?
     @Published var wifiSettingsLoaded: Bool = false
     @Published var dnsLoaded: Bool = false
+    @Published var vdslLoaded: Bool = false
     @Published var dnsConfig: RouterDNSConfig = .empty
+    @Published var vdslStats: VDSLLineStats = .empty
+    @Published var pingSummary: PingDiagnosticsSummary?
+    @Published var dhcpLeases: [DHCPStaticLease] = []
+    @Published var systemLogs: [RouterLogEntry] = []
     @Published var diagnostics: RouterDiagnostics = .empty
 
     let api: HuaweiRouterAPI
@@ -175,15 +189,30 @@ final class RouterDashboardViewModel: ObservableObject {
         return devices.first { $0.macAddress.caseInsensitiveCompare(normalized) == .orderedSame }
     }
 
-    // MARK: - Data Loading
-
-    func loadInitialDataIfNeeded() async {
-        if devices.isEmpty && lastUpdated == nil {
-            await refreshAll()
+    /// Online devices without a saved custom nickname and not currently blocked (Unknown Devices Radar).
+    func unknownConnectedDevices(using nicknameStore: NicknameStore) -> [RouterDevice] {
+        devices.filter { device in
+            device.isActive
+                && !device.macAddress.isEmpty
+                && !nicknameStore.hasNickname(for: device.macAddress)
+                && !isDeviceBlocked(device)
         }
     }
 
-    func refreshAll() async {
+    func staticLease(forMAC mac: String) -> DHCPStaticLease? {
+        let normalized = MACAddressAnalyzer.normalize(mac) ?? mac.uppercased()
+        return dhcpLeases.first { $0.macAddress.caseInsensitiveCompare(normalized) == .orderedSame }
+    }
+
+    // MARK: - Data Loading
+
+    func loadInitialDataIfNeeded(dataTracker: MonthlyDataTrackerStore? = nil) async {
+        if devices.isEmpty && lastUpdated == nil {
+            await refreshAll(dataTracker: dataTracker)
+        }
+    }
+
+    func refreshAll(dataTracker: MonthlyDataTrackerStore? = nil) async {
         isLoading = true
         errorMessage = nil
 
@@ -222,12 +251,39 @@ final class RouterDashboardViewModel: ObservableObject {
             } catch {
                 dnsError = error.localizedDescription
             }
+
+            // Preload VDSL line stats & WAN traffic counters
+            do {
+                let stats = try await api.fetchVDSLLineStats()
+                vdslStats = stats
+                vdslLoaded = true
+                vdslError = nil
+                if let tracker = dataTracker {
+                    if let rx = stats.rxBytes, let tx = stats.txBytes, (rx > 0 || tx > 0) {
+                        tracker.ingestRouterCounters(downBytes: rx, upBytes: tx)
+                    } else if let counters = try? await api.fetchWANTrafficCounters() {
+                        tracker.ingestRouterCounters(downBytes: counters.downBytes, upBytes: counters.upBytes)
+                    }
+                }
+            } catch let vdslErr as RouterError {
+                if vdslErr != .sessionExpired {
+                    vdslError = vdslErr.localizedDescription
+                }
+            } catch {
+                vdslError = error.localizedDescription
+            }
+
+            // Preload DHCP static IP reservations
+            if let leases = try? await api.fetchDHCPStaticLeases() {
+                dhcpLeases = leases
+            }
         } catch let routerError as RouterError {
             handle(routerError)
         } catch {
             errorMessage = error.localizedDescription
         }
 
+        syncWidgetSnapshot()
         await syncDiagnostics()
         isLoading = false
     }
@@ -531,7 +587,11 @@ final class RouterDashboardViewModel: ObservableObject {
         ssid: String,
         password: String,
         maxConnectedDevices: Int,
-        updatePassword: Bool
+        updatePassword: Bool,
+        isEnabled: Bool? = nil,
+        isHidden: Bool? = nil,
+        channel: Int? = nil,
+        transmitPower: Int? = nil
     ) async -> Bool {
         let trimmedSSID = ssid.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedSSID.isEmpty && trimmedSSID.count <= 32 else {
@@ -550,6 +610,18 @@ final class RouterDashboardViewModel: ObservableObject {
         let upperLimit = max(32, updatedConfig.maxConnectedDevices)
         updatedConfig.ssid = trimmedSSID
         updatedConfig.maxConnectedDevices = min(max(maxConnectedDevices, 1), upperLimit)
+        if let enabled = isEnabled {
+            updatedConfig.isEnabled = enabled
+        }
+        if let hidden = isHidden {
+            updatedConfig.isHidden = hidden
+        }
+        if let ch = channel {
+            updatedConfig.channel = ch
+        }
+        if let pwr = transmitPower {
+            updatedConfig.transmitPower = pwr
+        }
         if updatePassword {
             updatedConfig.password = password
             updatedConfig.isPasswordMasked = false
@@ -585,6 +657,216 @@ final class RouterDashboardViewModel: ObservableObject {
             showBanner("Failed to save Wi-Fi settings.", style: .error)
             return false
         }
+    }
+
+    @discardableResult
+    func setWiFiChannel(_ channel: Int) async -> Bool {
+        isSavingWiFiSettings = true
+        wifiSettingsError = nil
+        defer { isSavingWiFiSettings = false }
+
+        do {
+            wlanBasicConfigs = try await api.updateWiFiChannel(channel)
+            let label = channel == 0 ? "Auto" : "Channel \(channel)"
+            showBanner("Switched 2.4GHz Wi-Fi to \(label). Wi-Fi may reconnect briefly.", style: .success)
+            await syncDiagnostics()
+            return true
+        } catch let routerError as RouterError {
+            await syncDiagnostics()
+            handle(routerError)
+            return false
+        } catch {
+            await syncDiagnostics()
+            showBanner(error.localizedDescription, style: .error)
+            return false
+        }
+    }
+
+    @discardableResult
+    func setWiFiTransmitPower(_ power: Int) async -> Bool {
+        isRunningMaintenance = true
+        maintenanceActionLabel = "Setting Wi-Fi Power (\(power)%)..."
+        defer {
+            isRunningMaintenance = false
+            maintenanceActionLabel = ""
+        }
+
+        do {
+            wlanBasicConfigs = try await api.updateWiFiTransmitPower(power)
+            showBanner("Wi-Fi transmit power set to \(power)%.", style: .success)
+            await syncDiagnostics()
+            return true
+        } catch let routerError as RouterError {
+            await syncDiagnostics()
+            handle(routerError)
+            return false
+        } catch {
+            await syncDiagnostics()
+            showBanner(error.localizedDescription, style: .error)
+            return false
+        }
+    }
+
+    // MARK: - VDSL Line Health, Traffic, Ping & Maintenance
+
+    func refreshVDSLAndTraffic(dataTracker: MonthlyDataTrackerStore? = nil) async {
+        isLoadingVDSL = true
+        vdslError = nil
+        defer { isLoadingVDSL = false }
+
+        do {
+            let stats = try await api.fetchVDSLLineStats()
+            vdslStats = stats
+            vdslLoaded = true
+
+            if let tracker = dataTracker {
+                if let rx = stats.rxBytes, let tx = stats.txBytes, (rx > 0 || tx > 0) {
+                    tracker.ingestRouterCounters(downBytes: rx, upBytes: tx)
+                } else if let counters = try? await api.fetchWANTrafficCounters() {
+                    tracker.ingestRouterCounters(downBytes: counters.downBytes, upBytes: counters.upBytes)
+                }
+            }
+        } catch let routerError as RouterError {
+            if routerError == .sessionExpired {
+                onSessionExpired?()
+            } else {
+                vdslError = routerError.localizedDescription
+            }
+        } catch {
+            vdslError = error.localizedDescription
+        }
+
+        syncWidgetSnapshot()
+        await syncDiagnostics()
+    }
+
+    func runPingMonitor(routerHost: String) async {
+        guard !isRunningPing else { return }
+        isRunningPing = true
+        defer { isRunningPing = false }
+
+        pingSummary = await PingMonitorService.runDiagnostic(routerHost: routerHost, sampleCount: 5)
+    }
+
+    func reconnectPPPoE() async {
+        guard !isRunningMaintenance else { return }
+        isRunningMaintenance = true
+        maintenanceActionLabel = "Reconnecting PPPoE..."
+        defer {
+            isRunningMaintenance = false
+            maintenanceActionLabel = ""
+        }
+
+        do {
+            try await api.reconnectPPPoE()
+            showBanner("PPPoE reconnect triggered. WAN will renew in ~10 seconds.", style: .success)
+        } catch let routerError as RouterError {
+            handle(routerError)
+        } catch {
+            showBanner(error.localizedDescription, style: .error)
+        }
+        await syncDiagnostics()
+    }
+
+    @discardableResult
+    func rebootRouter() async -> Bool {
+        guard !isRunningMaintenance else { return false }
+        isRunningMaintenance = true
+        maintenanceActionLabel = "Rebooting Router..."
+        defer {
+            isRunningMaintenance = false
+            maintenanceActionLabel = ""
+        }
+
+        do {
+            try await api.rebootRouter()
+            showBanner("Router reboot initiated! Wi-Fi will return in ~60–90 seconds.", style: .warning)
+            await syncDiagnostics()
+            return true
+        } catch let routerError as RouterError {
+            await syncDiagnostics()
+            handle(routerError)
+            return false
+        } catch {
+            await syncDiagnostics()
+            showBanner(error.localizedDescription, style: .error)
+            return false
+        }
+    }
+
+    // MARK: - DHCP Static IP Leases
+
+    func refreshDHCPLeases() async {
+        isLoadingLeases = true
+        defer { isLoadingLeases = false }
+
+        do {
+            dhcpLeases = try await api.fetchDHCPStaticLeases()
+        } catch let routerError as RouterError {
+            if routerError == .sessionExpired {
+                onSessionExpired?()
+            }
+        } catch {
+            // Non-fatal
+        }
+        await syncDiagnostics()
+    }
+
+    @discardableResult
+    func reserveStaticIP(mac: String, ip: String, hostName: String?) async -> Bool {
+        isSavingLease = true
+        defer { isSavingLease = false }
+
+        do {
+            dhcpLeases = try await api.reserveStaticIP(macAddress: mac, ipAddress: ip, hostName: hostName)
+            showBanner("Reserved \(ip) for \(mac).", style: .success)
+            await syncDiagnostics()
+            return true
+        } catch let routerError as RouterError {
+            await syncDiagnostics()
+            handle(routerError)
+            return false
+        } catch {
+            await syncDiagnostics()
+            showBanner(error.localizedDescription, style: .error)
+            return false
+        }
+    }
+
+    func deleteStaticLease(_ lease: DHCPStaticLease) async {
+        isSavingLease = true
+        defer { isSavingLease = false }
+
+        do {
+            dhcpLeases = try await api.deleteStaticLease(lease)
+            showBanner("Removed IP reservation for \(lease.ipAddress).", style: .success)
+        } catch let routerError as RouterError {
+            handle(routerError)
+        } catch {
+            showBanner(error.localizedDescription, style: .error)
+        }
+        await syncDiagnostics()
+    }
+
+    // MARK: - Router System Logs
+
+    func refreshSystemLogs() async {
+        isLoadingLogs = true
+        logsError = nil
+        defer { isLoadingLogs = false }
+
+        do {
+            systemLogs = try await api.fetchSystemLogs()
+        } catch let routerError as RouterError {
+            if routerError == .sessionExpired {
+                onSessionExpired?()
+            } else {
+                logsError = routerError.localizedDescription
+            }
+        } catch {
+            logsError = error.localizedDescription
+        }
+        await syncDiagnostics()
     }
 
     // MARK: - DNS Filter / Protection (/api/ntwk/lan_server)
@@ -627,6 +909,7 @@ final class RouterDashboardViewModel: ObservableObject {
             if let refreshed = try? await api.fetchDNSConfig() {
                 dnsConfig = refreshed
             }
+            syncWidgetSnapshot()
             await syncDiagnostics()
             return true
         } catch let routerError as RouterError {
@@ -646,6 +929,23 @@ final class RouterDashboardViewModel: ObservableObject {
         }
     }
 
+    func syncWidgetSnapshot() {
+        WidgetSnapshotStore.update { snapshot in
+            snapshot.connectedDevicesCount = onlineCount
+            snapshot.totalDevicesCount = devices.count
+            snapshot.blockedDevicesCount = blockedDevicesCount
+            if dnsLoaded {
+                snapshot.dnsProfileTitle = dnsConfig.activeProfile.shortTitle
+            }
+            if vdslLoaded {
+                snapshot.vdslDownstreamMbps = vdslStats.actualDownMbps
+                snapshot.vdslUpstreamMbps = vdslStats.actualUpMbps
+                snapshot.vdslHealthLabel = vdslStats.overallHealth.title
+                snapshot.vdslHealthLevel = vdslStats.overallHealth.rawValue
+            }
+        }
+    }
+
     func resetState() {
         devices = []
         wlanFilters = [
@@ -657,17 +957,31 @@ final class RouterDashboardViewModel: ObservableObject {
             .ssid2: .empty(for: .ssid2)
         ]
         dnsConfig = .empty
+        vdslStats = .empty
+        pingSummary = nil
+        dhcpLeases = []
+        systemLogs = []
         searchText = ""
         statusFilter = .all
         errorMessage = nil
         wifiSettingsError = nil
         dnsError = nil
+        vdslError = nil
+        logsError = nil
         banner = nil
         lastUpdated = nil
         wifiSettingsLoaded = false
         dnsLoaded = false
+        vdslLoaded = false
         isLoadingDNS = false
         isApplyingDNS = false
+        isLoadingVDSL = false
+        isRunningPing = false
+        isRunningMaintenance = false
+        maintenanceActionLabel = ""
+        isLoadingLeases = false
+        isSavingLease = false
+        isLoadingLogs = false
         diagnostics = .empty
         busyDeviceMACs = []
     }

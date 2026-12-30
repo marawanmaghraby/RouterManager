@@ -13,8 +13,8 @@ settings:
     IPHONEOS_DEPLOYMENT_TARGET: "16.0"
     TARGETED_DEVICE_FAMILY: "1,2"
     SUPPORTS_MACCATALYST: NO
-    MARKETING_VERSION: "1.0.0"
-    CURRENT_PROJECT_VERSION: "1"
+    MARKETING_VERSION: "2.0.0"
+    CURRENT_PROJECT_VERSION: "2"
     CODE_SIGNING_ALLOWED: NO
     CODE_SIGNING_REQUIRED: NO
     CODE_SIGN_IDENTITY: ""
@@ -28,6 +28,8 @@ targets:
     sources:
       - path: Sources
       - path: Resources/Assets.xcassets
+    dependencies:
+      - target: RouterManagerWidget
     settings:
       base:
         PRODUCT_NAME: RouterManager
@@ -41,11 +43,31 @@ targets:
           - "$(inherited)"
           - "@executable_path/Frameworks"
 
+  RouterManagerWidget:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "16.0"
+    sources:
+      - path: WidgetExtension
+      - path: Sources/Shared
+    settings:
+      base:
+        PRODUCT_NAME: RouterManagerWidget
+        PRODUCT_BUNDLE_IDENTIFIER: com.routermanager.hg630v2.widget
+        INFOPLIST_FILE: WidgetExtension/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        SKIP_INSTALL: YES
+        LD_RUNPATH_SEARCH_PATHS:
+          - "$(inherited)"
+          - "@executable_path/Frameworks"
+          - "@executable_path/../../Frameworks"
+
 schemes:
   RouterManager:
     build:
       targets:
         RouterManager: all
+        RouterManagerWidget: all
     run:
       config: Debug
     archive:

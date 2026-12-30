@@ -5,19 +5,38 @@ struct DevicesView: View {
     @EnvironmentObject private var authViewModel: AuthViewModel
     @EnvironmentObject private var dashboardViewModel: RouterDashboardViewModel
     @EnvironmentObject private var nicknameStore: NicknameStore
+    @EnvironmentObject private var wolStore: WakeOnLANStore
+    @EnvironmentObject private var dataTracker: MonthlyDataTrackerStore
 
     @State private var editingTarget: DeviceNicknameTarget?
+    @State private var reserveTarget: ReserveIPTarget?
     @State private var showingSignOutConfirmation: Bool = false
     @State private var showHostDiagnostics: Bool = false
     @State private var copiedDiagnostics: Bool = false
+    @State private var radarExpanded: Bool = true
 
     private var displayedDevices: [RouterDevice] {
         dashboardViewModel.filteredDevices(using: nicknameStore)
     }
 
+    private var unknownDevices: [RouterDevice] {
+        dashboardViewModel.unknownConnectedDevices(using: nicknameStore)
+    }
+
     var body: some View {
         NavigationStack {
             List {
+                // 4. Unknown Devices Radar Warning Banner
+                if !unknownDevices.isEmpty {
+                    Section {
+                        unknownDevicesRadarCard
+                            .listRowInsets(EdgeInsets(top: 10, leading: 14, bottom: 10, trailing: 14))
+                    } header: {
+                        Label("Unknown Devices Radar", systemImage: "exclamationmark.shield.fill")
+                            .foregroundStyle(.orange)
+                    }
+                }
+
                 // Summary Stats & Filter Header
                 Section {
                     HStack(spacing: 10) {
@@ -74,7 +93,7 @@ struct DevicesView: View {
                             actionTitle: dashboardViewModel.searchText.isEmpty ? "Refresh" : "Clear Search"
                         ) {
                             if dashboardViewModel.searchText.isEmpty {
-                                Task { await dashboardViewModel.refreshAll() }
+                                Task { await dashboardViewModel.refreshAll(dataTracker: dataTracker) }
                             } else {
                                 dashboardViewModel.searchText = ""
                             }
@@ -82,15 +101,28 @@ struct DevicesView: View {
                         .listRowBackground(Color.clear)
                     } else {
                         ForEach(displayedDevices) { device in
+                            let displayName = nicknameStore.displayName(for: device)
                             DeviceRowView(
                                 device: device,
-                                displayName: nicknameStore.displayName(for: device),
+                                displayName: displayName,
                                 hasCustomNickname: nicknameStore.hasNickname(for: device.macAddress),
                                 isBlocked: dashboardViewModel.isDeviceBlocked(device),
+                                isPinnedIP: dashboardViewModel.staticLease(forMAC: device.macAddress) != nil,
                                 isBusy: dashboardViewModel.busyDeviceMACs.contains(device.macAddress),
                                 targetSSID: dashboardViewModel.targetSSID(for: device),
                                 onTapEdit: {
                                     editingTarget = DeviceNicknameTarget(device: device)
+                                },
+                                onPinIP: {
+                                    reserveTarget = ReserveIPTarget(device: device, displayName: displayName)
+                                },
+                                onSaveToWoL: {
+                                    _ = wolStore.addOrUpdate(
+                                        name: displayName,
+                                        macAddress: device.macAddress,
+                                        ipAddress: device.ipAddress
+                                    )
+                                    dashboardViewModel.showBanner("Saved \(displayName) to Wake-on-LAN.", style: .success)
                                 },
                                 onToggleBlock: {
                                     Task {
@@ -164,7 +196,7 @@ struct DevicesView: View {
             }
             .listStyle(.insetGrouped)
             .refreshable {
-                await dashboardViewModel.refreshAll()
+                await dashboardViewModel.refreshAll(dataTracker: dataTracker)
             }
             .searchable(
                 text: $dashboardViewModel.searchText,
@@ -184,7 +216,7 @@ struct DevicesView: View {
 
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button {
-                        Task { await dashboardViewModel.refreshAll() }
+                        Task { await dashboardViewModel.refreshAll(dataTracker: dataTracker) }
                     } label: {
                         if dashboardViewModel.isLoading {
                             ProgressView()
@@ -198,6 +230,9 @@ struct DevicesView: View {
             }
             .sheet(item: $editingTarget) { target in
                 NicknameEditorSheet(target: target)
+            }
+            .sheet(item: $reserveTarget) { target in
+                ReserveIPSheet(target: target)
             }
             .confirmationDialog(
                 "Sign out of \(authViewModel.activeRouterIP)?",
@@ -214,6 +249,82 @@ struct DevicesView: View {
             }
         }
     }
+
+    private var unknownDevicesRadarCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Button {
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    radarExpanded.toggle()
+                }
+            } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.title3)
+                        .foregroundStyle(.orange)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("\(unknownDevices.count) Unknown Device\(unknownDevices.count == 1 ? "" : "s") Connected")
+                            .font(.subheadline.weight(.bold))
+                            .foregroundStyle(.primary)
+                        Text("Not yet named in your family / known devices list.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Image(systemName: radarExpanded ? "chevron.up" : "chevron.down")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .buttonStyle(.plain)
+
+            if radarExpanded {
+                Divider()
+                ForEach(unknownDevices.prefix(4)) { device in
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(device.rawDisplayName)
+                                    .font(.subheadline.weight(.semibold))
+                                    .lineLimit(1)
+                                Text("\(device.ipAddress) • \(device.macAddress)")
+                                    .font(.caption2.monospaced())
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                        }
+
+                        HStack(spacing: 8) {
+                            Button {
+                                editingTarget = DeviceNicknameTarget(device: device)
+                            } label: {
+                                Label("Name & Save", systemImage: "tag.fill")
+                                    .font(.caption.weight(.semibold))
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(.bordered)
+                            .tint(.blue)
+                            .controlSize(.small)
+
+                            Button(role: .destructive) {
+                                Task {
+                                    await dashboardViewModel.toggleBlock(for: device)
+                                }
+                            } label: {
+                                Label("Instant Block", systemImage: "hand.raised.fill")
+                                    .font(.caption.weight(.semibold))
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(.red)
+                            .controlSize(.small)
+                            .disabled(dashboardViewModel.busyDeviceMACs.contains(device.macAddress))
+                        }
+                    }
+                    .padding(.vertical, 4)
+                }
+            }
+        }
+    }
 }
 
 // MARK: - Device Row View
@@ -223,15 +334,18 @@ private struct DeviceRowView: View {
     let displayName: String
     let hasCustomNickname: Bool
     let isBlocked: Bool
+    let isPinnedIP: Bool
     let isBusy: Bool
     let targetSSID: SSIDSlot
     let onTapEdit: () -> Void
+    let onPinIP: () -> Void
+    let onSaveToWoL: () -> Void
     let onToggleBlock: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            // Top Row: Icon + Device Name + Block/Unblock Button
-            HStack(alignment: .center, spacing: 10) {
+            // Top Row: Icon + Device Name + Pin IP & Block/Unblock Buttons
+            HStack(alignment: .center, spacing: 8) {
                 Button(action: onTapEdit) {
                     HStack(alignment: .center, spacing: 10) {
                         statusIcon
@@ -262,19 +376,32 @@ private struct DeviceRowView: View {
                 .buttonStyle(.plain)
 
                 if !device.macAddress.isEmpty {
+                    Button(action: onPinIP) {
+                        Image(systemName: isPinnedIP ? "pin.fill" : "pin")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(isPinnedIP ? Color.orange : Color.secondary)
+                            .padding(8)
+                            .background(
+                                Circle()
+                                    .fill((isPinnedIP ? Color.orange : Color.secondary).opacity(0.14))
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Pin / Reserve IP for \(displayName)")
+
                     Button(action: onToggleBlock) {
                         Group {
                             if isBusy {
                                 ProgressView()
                                     .controlSize(.small)
-                                    .frame(minWidth: 68)
+                                    .frame(minWidth: 64)
                             } else {
                                 Text(isBlocked ? "Unblock" : "Block")
                                     .font(.caption.weight(.semibold))
-                                    .frame(minWidth: 68)
+                                    .frame(minWidth: 64)
                             }
                         }
-                        .padding(.horizontal, 12)
+                        .padding(.horizontal, 11)
                         .padding(.vertical, 7)
                         .foregroundStyle(isBlocked ? Color.green : Color.red)
                         .background(
@@ -305,6 +432,14 @@ private struct DeviceRowView: View {
                                     text: "Blocked",
                                     systemImage: "hand.raised.fill",
                                     tint: .red
+                                )
+                            }
+
+                            if isPinnedIP {
+                                BadgePill(
+                                    text: "Pinned IP",
+                                    systemImage: "pin.fill",
+                                    tint: .orange
                                 )
                             }
 
@@ -346,6 +481,18 @@ private struct DeviceRowView: View {
             }
 
             if !device.macAddress.isEmpty {
+                Button {
+                    onPinIP()
+                } label: {
+                    Label(isPinnedIP ? "Manage Reserved IP" : "Pin / Reserve Static IP", systemImage: "pin.fill")
+                }
+
+                Button {
+                    onSaveToWoL()
+                } label: {
+                    Label("Save to Wake-on-LAN", systemImage: "bolt.horizontal.circle")
+                }
+
                 Button {
                     UIPasteboard.general.string = device.macAddress
                 } label: {

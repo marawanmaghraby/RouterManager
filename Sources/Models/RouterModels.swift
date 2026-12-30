@@ -367,6 +367,30 @@ enum JSONValue: Codable, Equatable, Hashable, Sendable {
         }
     }
 
+    var doubleValue: Double? {
+        switch self {
+        case .double(let d): return d
+        case .int(let i): return Double(i)
+        case .string(let s):
+            let cleaned = s.trimmingCharacters(in: .whitespacesAndNewlines)
+                .replacingOccurrences(of: "dB", with: "", options: .caseInsensitive)
+                .replacingOccurrences(of: "kbps", with: "", options: .caseInsensitive)
+                .replacingOccurrences(of: "mbps", with: "", options: .caseInsensitive)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            return Double(cleaned)
+        default: return nil
+        }
+    }
+
+    var uint64Value: UInt64? {
+        switch self {
+        case .int(let i): return i >= 0 ? UInt64(i) : nil
+        case .double(let d): return d >= 0 ? UInt64(d) : nil
+        case .string(let s): return UInt64(s.trimmingCharacters(in: .whitespacesAndNewlines))
+        default: return nil
+        }
+    }
+
     var boolValue: Bool? {
         switch self {
         case .bool(let b): return b
@@ -382,7 +406,47 @@ enum JSONValue: Codable, Equatable, Hashable, Sendable {
     }
 }
 
-// MARK: - WLAN Basic Settings (/api/ntwk/wlanbasic)
+// MARK: - Wi-Fi Channel & Transmit Power Options
+
+enum WiFiChannelOption: Int, CaseIterable, Identifiable, Hashable, Sendable {
+    case auto = 0
+    case ch1 = 1
+    case ch6 = 6
+    case ch11 = 11
+
+    var id: Int { rawValue }
+
+    var title: String {
+        switch self {
+        case .auto: return "Auto"
+        case .ch1: return "Ch 1"
+        case .ch6: return "Ch 6"
+        case .ch11: return "Ch 11"
+        }
+    }
+}
+
+enum WiFiTransmitPowerOption: Int, CaseIterable, Identifiable, Hashable, Sendable {
+    case medium = 50
+    case high = 75
+    case max = 100
+
+    var id: Int { rawValue }
+
+    var title: String {
+        "\(rawValue)%"
+    }
+
+    var subtitle: String {
+        switch self {
+        case .medium: return "Balanced"
+        case .high: return "Strong"
+        case .max: return "Maximum"
+        }
+    }
+}
+
+// MARK: - WLAN Basic Settings (/api/ntwk/WlanBasic)
 
 struct WLANBasicConfig: Hashable, Equatable, Sendable {
     var id: String
@@ -391,14 +455,25 @@ struct WLANBasicConfig: Hashable, Equatable, Sendable {
     var isPasswordMasked: Bool
     var maxConnectedDevices: Int
     var isEnabled: Bool
+    var isHidden: Bool = false
+    var channel: Int = 0
+    var transmitPower: Int = 100
     var frequencyBand: String
     var beaconType: String?
-    /// Exact password field key returned by the router (`PreSharedKey`, `KeyPassphrase`, etc.)
+    /// Exact password field key returned by the router (`WpaPreSharedKey`, `PreSharedKey`, etc.)
     var passwordFieldKey: String
-    /// Exact max-clients field key returned by the router (`AssociateDeviceNum`, `MaxAssociateNum`, etc.)
+    /// Exact max-clients field key returned by the router (`X_AssociateDeviceNum`, `AssociateDeviceNum`, etc.)
     var maxDevicesFieldKey: String
     /// Whether the max-clients key was actually present in the router's JSON response
     var maxDevicesFieldFound: Bool = false
+    /// Exact SSID enable key returned by the router (`WifiSsidEnable`, `WifiEnable`, `Enable`)
+    var enableFieldKey: String = "WifiSsidEnable"
+    /// Exact hide-SSID key returned by the router (`WifiHideBroadcast`, `HideBroadcast`, etc.)
+    var hideFieldKey: String = "WifiHideBroadcast"
+    /// Exact channel key returned by the router (`Channel`)
+    var channelFieldKey: String = "Channel"
+    /// Exact transmit power key returned by the router (`TransmitPower`)
+    var transmitPowerFieldKey: String = "TransmitPower"
     /// Full raw JSON dictionary returned by GET `/api/ntwk/WlanBasic` (or discovered endpoint) so untouched fields are preserved on POST
     var rawFields: [String: JSONValue]
     /// Discovered router endpoint path that served this config (e.g. `/api/ntwk/WlanBasic`)
@@ -415,12 +490,19 @@ struct WLANBasicConfig: Hashable, Equatable, Sendable {
             password: "",
             isPasswordMasked: false,
             maxConnectedDevices: 32,
-            isEnabled: true,
+            isEnabled: slot == .ssid1,
+            isHidden: false,
+            channel: 0,
+            transmitPower: 100,
             frequencyBand: "2.4GHz",
             beaconType: nil,
-            passwordFieldKey: "PreSharedKey",
-            maxDevicesFieldKey: "AssociateDeviceNum",
+            passwordFieldKey: "WpaPreSharedKey",
+            maxDevicesFieldKey: "X_AssociateDeviceNum",
             maxDevicesFieldFound: false,
+            enableFieldKey: "WifiSsidEnable",
+            hideFieldKey: "WifiHideBroadcast",
+            channelFieldKey: "Channel",
+            transmitPowerFieldKey: "TransmitPower",
             rawFields: [:],
             endpointPath: "/api/ntwk/WlanBasic"
         )
@@ -613,6 +695,138 @@ struct RouterDNSConfig: Hashable, Equatable, Sendable {
         modeMeansAuto: true,
         rawFields: [:]
     )
+}
+
+// MARK: - VDSL Line Health & WAN Traffic Models
+
+enum LineHealthLevel: String, Equatable, Hashable, Sendable {
+    case good
+    case fair
+    case poor
+    case unknown
+
+    var title: String {
+        switch self {
+        case .good: return "Good"
+        case .fair: return "Fair"
+        case .poor: return "Poor"
+        case .unknown: return "Unknown"
+        }
+    }
+}
+
+struct VDSLLineStats: Equatable, Hashable, Sendable {
+    var endpointPath: String
+    var linkStatus: String
+    var modulation: String
+    var actualDownKbps: Double
+    var actualUpKbps: Double
+    var maxDownKbps: Double
+    var maxUpKbps: Double
+    var snrDownDB: Double?
+    var snrUpDB: Double?
+    var attenuationDownDB: Double?
+    var attenuationUpDB: Double?
+    var rxBytes: UInt64?
+    var txBytes: UInt64?
+    var uptimeSeconds: Int?
+
+    var actualDownMbps: Double { actualDownKbps / 1000.0 }
+    var actualUpMbps: Double { actualUpKbps / 1000.0 }
+    var maxDownMbps: Double { maxDownKbps / 1000.0 }
+    var maxUpMbps: Double { maxUpKbps / 1000.0 }
+
+    /// Standard VDSL2 SNR Margin rating: >= 10 dB Good, 6..<10 dB Fair, < 6 dB Poor
+    var snrHealth: LineHealthLevel {
+        guard let snr = snrDownDB else { return .unknown }
+        if snr >= 10.0 { return .good }
+        if snr >= 6.0 { return .fair }
+        return .poor
+    }
+
+    /// Standard VDSL2 Attenuation rating: <= 20 dB Good, 20..<35 dB Fair, >= 35 dB Poor
+    var attenuationHealth: LineHealthLevel {
+        guard let att = attenuationDownDB else { return .unknown }
+        if att <= 20.0 { return .good }
+        if att < 35.0 { return .fair }
+        return .poor
+    }
+
+    var overallHealth: LineHealthLevel {
+        let levels = [snrHealth, attenuationHealth].filter { $0 != .unknown }
+        if levels.isEmpty {
+            return actualDownKbps > 0 ? .good : .unknown
+        }
+        if levels.contains(.poor) { return .poor }
+        if levels.contains(.fair) { return .fair }
+        return .good
+    }
+
+    static let empty = VDSLLineStats(
+        endpointPath: "/api/ntwk/dslinfo",
+        linkStatus: "Unknown",
+        modulation: "VDSL2",
+        actualDownKbps: 0,
+        actualUpKbps: 0,
+        maxDownKbps: 0,
+        maxUpKbps: 0,
+        snrDownDB: nil,
+        snrUpDB: nil,
+        attenuationDownDB: nil,
+        attenuationUpDB: nil,
+        rxBytes: nil,
+        txBytes: nil,
+        uptimeSeconds: nil
+    )
+}
+
+struct WANTrafficCounters: Equatable, Hashable, Sendable {
+    let downBytes: UInt64
+    let upBytes: UInt64
+    let endpointPath: String
+}
+
+// MARK: - DHCP Static IP Lease
+
+struct DHCPStaticLease: Identifiable, Equatable, Hashable, Sendable {
+    var id: String
+    var macAddress: String
+    var ipAddress: String
+    var hostName: String
+    var endpointPath: String
+    var rawFields: [String: JSONValue]
+}
+
+// MARK: - Router System Logs
+
+enum RouterLogCategory: String, CaseIterable, Identifiable, Hashable, Sendable {
+    case all = "All"
+    case wanDisconnect = "Disconnects / WAN"
+    case securityLogin = "Security / Login"
+
+    var id: String { rawValue }
+}
+
+struct RouterLogEntry: Identifiable, Equatable, Hashable, Sendable {
+    let id: UUID
+    let timestamp: String
+    let level: String
+    let category: RouterLogCategory
+    let message: String
+
+    init(
+        id: UUID = UUID(),
+        timestamp: String,
+        level: String,
+        category: RouterLogCategory,
+        message: String
+    ) {
+        self.id = id
+        self.timestamp = timestamp
+        self.level = level
+        self.category = category
+        self.message = message
+    }
 }
 
 // MARK: - Router Errors

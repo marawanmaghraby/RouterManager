@@ -7,6 +7,7 @@ struct BlockedView: View {
 
     @State private var editingTarget: DeviceNicknameTarget?
     @State private var showingAddBlockSheet: Bool = false
+    @State private var showingAccessControlSheet: Bool = false
     @State private var showDebugLog: Bool = false
     @State private var copiedDebug: Bool = false
 
@@ -37,6 +38,22 @@ struct BlockedView: View {
                     .listRowBackground(Color.clear)
 
                     statusSummaryRow
+
+                    Button {
+                        showingAccessControlSheet = true
+                    } label: {
+                        HStack {
+                            Label("Access Control (Allow All / Whitelist)", systemImage: "shield.lefthalf.filled")
+                                .font(.subheadline.weight(.medium))
+                            Spacer()
+                            Text(currentConfig.mode.title)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Image(systemName: "chevron.right")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
                 } header: {
                     Text("Wi-Fi Network")
                 }
@@ -221,6 +238,9 @@ struct BlockedView: View {
             }
             .sheet(isPresented: $showingAddBlockSheet) {
                 AddMACSheet(slot: selectedSlot, ensureBlacklistActive: true)
+            }
+            .sheet(isPresented: $showingAccessControlSheet) {
+                AccessControlView()
             }
         }
     }

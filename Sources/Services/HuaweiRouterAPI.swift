@@ -17,6 +17,13 @@ struct RouterDiagnostics: Equatable, Sendable {
     var dnsProbeLog: String
     var dnsGetRaw: String
     var dnsPostRaw: String
+    var vdslEndpoint: String
+    var vdslGetRaw: String
+    var dhcpLeaseEndpoint: String
+    var dhcpLeaseRaw: String
+    var logsEndpoint: String
+    var logsRaw: String
+    var maintenanceRaw: String
 
     static let empty = RouterDiagnostics(
         wlanBasicEndpoint: "/api/ntwk/WlanBasic",
@@ -32,13 +39,20 @@ struct RouterDiagnostics: Equatable, Sendable {
         dnsEndpoint: "/api/ntwk/lan_server",
         dnsProbeLog: "",
         dnsGetRaw: "",
-        dnsPostRaw: ""
+        dnsPostRaw: "",
+        vdslEndpoint: "/api/ntwk/dslinfo",
+        vdslGetRaw: "",
+        dhcpLeaseEndpoint: "/api/ntwk/lan_dhcpstatic",
+        dhcpLeaseRaw: "",
+        logsEndpoint: "/api/system/diagnose_log",
+        logsRaw: "",
+        maintenanceRaw: ""
     )
 }
 
 // MARK: - Huawei API Request / Response DTOs
 
-private struct HuaweiCSRFPayload: Encodable {
+struct HuaweiCSRFPayload: Encodable {
     let csrf_param: String
     let csrf_token: String
 
@@ -64,12 +78,12 @@ private struct HuaweiLogoutRequest: Encodable {
     let data: EmptyData
 }
 
-private struct HuaweiDynamicPostRequest: Encodable {
+struct HuaweiDynamicPostRequest: Encodable {
     let csrf: HuaweiCSRFPayload
     let data: [String: JSONValue]
 }
 
-private struct HuaweiGenericResponseDTO: Decodable {
+struct HuaweiGenericResponseDTO: Decodable {
     let errorCategory: String?
     let errcode: Int?
     let err: Int?
@@ -121,17 +135,21 @@ actor HuaweiRouterAPI {
     private let cookieStorage: HTTPCookieStorage?
     private let session: URLSession
 
-    private var routerHost: String = "192.168.1.1"
-    private var currentCSRF: CSRFTokens?
+    var routerHost: String = "192.168.1.1"
+    var currentCSRF: CSRFTokens?
     private var sessionCookieHeader: String?
-    private var discoveredWLANBasicPath: String?
-    private var discoveredDNSEndpointPath: String?
+    var discoveredWLANBasicPath: String?
+    var discoveredDNSEndpointPath: String?
+    var discoveredVDSLPath: String?
+    var discoveredDHCPLeasePath: String?
+    var discoveredLogsPath: String?
+    var discoveredWANPath: String?
     private var hostInfoSupportsCacheBuster: Bool = true
     private var filterSupportsCacheBuster: Bool = true
     private var dnsSupportsCacheBuster: Bool = true
     private var activeCredentials: (routerIP: String, username: String, password: String)?
     private var recentlyUnblockedMAC: String?
-    private var diagnostics = RouterDiagnostics.empty
+    var diagnostics = RouterDiagnostics.empty
 
     init() {
         let delegate = RouterSessionDelegate(trustedHost: "192.168.1.1")
@@ -708,7 +726,7 @@ actor HuaweiRouterAPI {
 
     /// Transparently re-authenticates once if Huawei HG630 V2 invalidated `SessionID_R3`
     /// (for example after Wi-Fi filter/config apply or idle timeout, where Huawei returns HTTP 404).
-    private func withAutoReauth<T>(_ operation: () async throws -> T) async throws -> T {
+    func withAutoReauth<T>(_ operation: () async throws -> T) async throws -> T {
         do {
             return try await operation()
         } catch RouterError.sessionExpired {
@@ -729,7 +747,7 @@ actor HuaweiRouterAPI {
         }
     }
 
-    private func formatPrettyJSON(_ rawObjects: [[String: JSONValue]]) -> String {
+    func formatPrettyJSON(_ rawObjects: [[String: JSONValue]]) -> String {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         if let data = try? encoder.encode(rawObjects),
@@ -915,13 +933,34 @@ actor HuaweiRouterAPI {
 
             let resolvedID = (rawID?.isEmpty == false ? rawID : nil) ?? slot.wlanConfigurationID
             let ssid = raw.firstValue(forCaseInsensitiveKeys: ssidCandidateKeys)?.value.stringValue ?? ""
-            let isEnabled = raw.firstValue(forCaseInsensitiveKeys: ["Enable", "WifiEnable"])?.value.boolValue ?? true
+            let enableMatch = raw.firstValue(forCaseInsensitiveKeys: ["WifiSsidEnable", "Enable", "WifiEnable"])
+            let isEnabled = enableMatch?.value.boolValue ?? true
+            let detectedEnableKey = enableMatch?.key ?? "WifiSsidEnable"
+
+            let hideMatch = raw.firstValue(forCaseInsensitiveKeys: ["WifiHideBroadcast", "HideBroadcast", "SsidAdvertisementEnabled", "HideSSID"])
+            let detectedHideKey = hideMatch?.key ?? "WifiHideBroadcast"
+            let isHidden: Bool = {
+                guard let match = hideMatch, let val = match.value.boolValue else { return false }
+                if match.key.lowercased().contains("advertisement") {
+                    return !val
+                }
+                return val
+            }()
+
+            let channelMatch = raw.firstValue(forCaseInsensitiveKeys: ["Channel", "WifiChannel", "AutoChannel"])
+            let detectedChannelKey = channelMatch?.key ?? "Channel"
+            let channel = channelMatch?.value.intValue ?? 0
+
+            let powerMatch = raw.firstValue(forCaseInsensitiveKeys: ["TransmitPower", "TxPower", "WifiTxPower"])
+            let detectedPowerKey = powerMatch?.key ?? "TransmitPower"
+            let transmitPower = powerMatch?.value.intValue ?? 100
+
             let frequencyBand = raw.firstValue(forCaseInsensitiveKeys: ["FrequencyBand"])?.value.stringValue ?? "2.4GHz"
             let beaconType = raw.firstValue(forCaseInsensitiveKeys: ["BeaconType", "SecurityMode"])?.value.stringValue
 
             // Extract password (supporting string or nested object/array forms)
             let passwordMatch = raw.firstValue(forCaseInsensitiveKeys: passwordCandidateKeys)
-            let detectedPasswordKey = passwordMatch?.key ?? "PreSharedKey"
+            let detectedPasswordKey = passwordMatch?.key ?? "WpaPreSharedKey"
             let rawPassword = extractPasswordString(from: passwordMatch?.value)
             let masked = rawPassword.isEmpty || rawPassword == "********" || rawPassword.allSatisfy { $0 == "*" }
 
@@ -935,12 +974,51 @@ actor HuaweiRouterAPI {
                 isPasswordMasked: masked,
                 maxConnectedDevices: resolvedMax.value,
                 isEnabled: isEnabled,
+                isHidden: isHidden,
+                channel: channel,
+                transmitPower: transmitPower,
                 frequencyBand: frequencyBand,
                 beaconType: beaconType,
                 passwordFieldKey: detectedPasswordKey,
                 maxDevicesFieldKey: resolvedMax.key,
                 maxDevicesFieldFound: resolvedMax.found,
+                enableFieldKey: detectedEnableKey,
+                hideFieldKey: detectedHideKey,
+                channelFieldKey: detectedChannelKey,
+                transmitPowerFieldKey: detectedPowerKey,
                 rawFields: raw,
+                endpointPath: endpointPath
+            )
+        }
+
+        // If router only returned SSID 1 in WlanBasic, seed SSID 2 template from SSID 1 so Guest Wi-Fi stays editable
+        if let ssid1 = result[.ssid1], !ssid1.rawFields.isEmpty,
+           let ssid2 = result[.ssid2], ssid2.rawFields.isEmpty {
+            var template = ssid1.rawFields
+            template["ID"] = .string(SSIDSlot.ssid2.wlanConfigurationID)
+            template["SSIDIndex"] = .int(2)
+            template["WifiSsidEnable"] = .bool(false)
+            template["WifiHideBroadcast"] = .bool(false)
+            result[.ssid2] = WLANBasicConfig(
+                id: SSIDSlot.ssid2.wlanConfigurationID,
+                ssid: "",
+                password: "",
+                isPasswordMasked: true,
+                maxConnectedDevices: ssid1.maxConnectedDevices,
+                isEnabled: false,
+                isHidden: false,
+                channel: ssid1.channel,
+                transmitPower: ssid1.transmitPower,
+                frequencyBand: ssid1.frequencyBand,
+                beaconType: ssid1.beaconType,
+                passwordFieldKey: ssid1.passwordFieldKey,
+                maxDevicesFieldKey: ssid1.maxDevicesFieldKey,
+                maxDevicesFieldFound: ssid1.maxDevicesFieldFound,
+                enableFieldKey: ssid1.enableFieldKey,
+                hideFieldKey: ssid1.hideFieldKey,
+                channelFieldKey: ssid1.channelFieldKey,
+                transmitPowerFieldKey: ssid1.transmitPowerFieldKey,
+                rawFields: template,
                 endpointPath: endpointPath
             )
         }
@@ -1150,15 +1228,31 @@ actor HuaweiRouterAPI {
         var dataPayload = config.rawFields
         dataPayload["ID"] = .string(config.id)
 
-        let ssidKey = dataPayload.firstValue(forCaseInsensitiveKeys: ["SSID", "WifiSsid", "SsidName"])?.key ?? "SSID"
+        let ssidKey = dataPayload.firstValue(forCaseInsensitiveKeys: ["SSID", "WifiSsid", "SsidName"])?.key ?? "WifiSsid"
         dataPayload[ssidKey] = .string(config.ssid)
 
         if dataPayload.value(forCaseInsensitiveKey: "FrequencyBand") == nil {
             dataPayload["FrequencyBand"] = .string(config.frequencyBand.isEmpty ? "2.4GHz" : config.frequencyBand)
         }
-        if dataPayload.firstValue(forCaseInsensitiveKeys: ["Enable", "WifiEnable"]) == nil {
+
+        // Write per-SSID enable flag (preserving master radio WifiEnable=true when toggling SSID 2)
+        dataPayload[config.enableFieldKey] = .bool(config.isEnabled)
+        if config.ssidSlot == .ssid1 && dataPayload["WifiEnable"] != nil {
             dataPayload["WifiEnable"] = .bool(config.isEnabled)
+        } else if config.ssidSlot == .ssid2 && dataPayload["WifiEnable"] != nil {
+            dataPayload["WifiEnable"] = .bool(true)
         }
+
+        // Write Hide/Broadcast SSID flag
+        if config.hideFieldKey.lowercased().contains("advertisement") {
+            dataPayload[config.hideFieldKey] = .bool(!config.isHidden)
+        } else {
+            dataPayload[config.hideFieldKey] = .bool(config.isHidden)
+        }
+
+        // Write 2.4GHz Channel and Transmit Power
+        dataPayload[config.channelFieldKey] = .int(config.channel)
+        dataPayload[config.transmitPowerFieldKey] = .int(config.transmitPower)
 
         dataPayload[config.maxDevicesFieldKey] = .int(config.maxConnectedDevices)
 
@@ -1169,6 +1263,9 @@ actor HuaweiRouterAPI {
             }
             if dataPayload["PreSharedKey"] != nil && config.passwordFieldKey != "PreSharedKey" {
                 dataPayload["PreSharedKey"] = .string(config.password)
+            }
+            if dataPayload["WpaPreSharedKey"] != nil && config.passwordFieldKey != "WpaPreSharedKey" {
+                dataPayload["WpaPreSharedKey"] = .string(config.password)
             }
         }
 
@@ -1190,7 +1287,7 @@ actor HuaweiRouterAPI {
 
         let cleanData = HuaweiJSONSanitizer.sanitize(data)
         let rawText = String(data: cleanData, encoding: .utf8) ?? "<binary \(cleanData.count) bytes>"
-        diagnostics.wlanBasicPostRaw = "POST \(path) (HTTP \(httpResponse.statusCode))\nSent SSID=\(config.ssid), \(config.maxDevicesFieldKey)=\(config.maxConnectedDevices), updatePassword=\(updatePassword)\nResponse: \(String(rawText.prefix(1500)))"
+        diagnostics.wlanBasicPostRaw = "POST \(path) (HTTP \(httpResponse.statusCode))\nSent SSID=\(config.ssid), enabled=\(config.isEnabled), hidden=\(config.isHidden), ch=\(config.channel), power=\(config.transmitPower)%, \(config.maxDevicesFieldKey)=\(config.maxConnectedDevices), updatePassword=\(updatePassword)\nResponse: \(String(rawText.prefix(1500)))"
 
         if httpResponse.statusCode >= 400 {
             throw RouterError.serverError("POST \(path) failed — HTTP \(httpResponse.statusCode): \(rawText)")
@@ -1284,7 +1381,7 @@ actor HuaweiRouterAPI {
     }
 
     /// Catches plain-text Huawei router error responses such as `error: 40108035`.
-    private func validatePlainTextErrorIfPresent(_ rawText: String, statusCode: Int) throws {
+    func validatePlainTextErrorIfPresent(_ rawText: String, statusCode: Int) throws {
         let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
         let lower = trimmed.lowercased()
         if lower.hasPrefix("error") || lower.contains("error:") {
@@ -1816,9 +1913,9 @@ actor HuaweiRouterAPI {
         }
     }
 
-    // MARK: - Private JSON & Networking Helpers
+    // MARK: - Internal JSON & Networking Helpers
 
-    private func decodeJSONObjectArray(
+    func decodeJSONObjectArray(
         from cleanData: Data,
         rawText: String,
         statusCode: Int,
@@ -1873,7 +1970,7 @@ actor HuaweiRouterAPI {
         throw RouterError.csrfExtractionFailed
     }
 
-    private func fetchAdvancePageCSRF() async throws -> CSRFTokens {
+    func fetchAdvancePageCSRF() async throws -> CSRFTokens {
         let (data, httpResponse) = try await performGET(
             path: "/html/advance.html",
             isXHR: false,
@@ -1920,7 +2017,7 @@ actor HuaweiRouterAPI {
         throw RouterError.csrfExtractionFailed
     }
 
-    private func performGET(
+    func performGET(
         path: String,
         isXHR: Bool,
         refererPath: String?
@@ -1947,7 +2044,7 @@ actor HuaweiRouterAPI {
         return try await execute(request)
     }
 
-    private func performPOST<Body: Encodable>(
+    func performPOST<Body: Encodable>(
         path: String,
         body: Body,
         refererPath: String
@@ -2047,6 +2144,10 @@ actor HuaweiRouterAPI {
         if !preserveDiagnostics {
             discoveredWLANBasicPath = nil
             discoveredDNSEndpointPath = nil
+            discoveredVDSLPath = nil
+            discoveredDHCPLeasePath = nil
+            discoveredLogsPath = nil
+            discoveredWANPath = nil
             diagnostics = .empty
         }
         if let cookies = cookieStorage?.cookies {
@@ -2084,7 +2185,7 @@ actor HuaweiRouterAPI {
         return host
     }
 
-    private func ensureAuthenticatedResponse(data: Data, response: HTTPURLResponse) throws {
+    func ensureAuthenticatedResponse(data: Data, response: HTTPURLResponse) throws {
         if response.statusCode == 401 || response.statusCode == 403 {
             throw RouterError.sessionExpired
         }
@@ -2130,7 +2231,7 @@ actor HuaweiRouterAPI {
         }
     }
 
-    private func validateGenericAPIResponse(
+    func validateGenericAPIResponse(
         _ response: HuaweiGenericResponseDTO,
         rawBody: String? = nil,
         statusCode: Int? = nil

@@ -4,6 +4,7 @@ import UIKit
 struct LoginView: View {
     @EnvironmentObject private var authViewModel: AuthViewModel
     @State private var showPassword: Bool = false
+    @State private var showingWoLSheet: Bool = false
     @FocusState private var focusedField: Field?
 
     private enum Field {
@@ -29,6 +30,33 @@ struct LoginView: View {
 
                     signInButton
 
+                    Button {
+                        showingWoLSheet = true
+                    } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: "bolt.horizontal.circle.fill")
+                                .foregroundStyle(.orange)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Wake-on-LAN (No Login Required)")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(.primary)
+                                Text("Wake saved PCs directly over LAN via Magic Packet")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(14)
+                        .background(
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .fill(Color(.secondarySystemGroupedBackground))
+                        )
+                    }
+                    .buttonStyle(.plain)
+
                     securityFootnote
                 }
                 .padding(.horizontal, 20)
@@ -37,6 +65,9 @@ struct LoginView: View {
             .scrollDismissesKeyboard(.interactively)
             .background(Color(.systemGroupedBackground).ignoresSafeArea())
             .navigationBarHidden(true)
+            .sheet(isPresented: $showingWoLSheet) {
+                WakeOnLANView(allowRouterImport: false, isPresentedAsSheet: true)
+            }
         }
     }
 

@@ -71,10 +71,9 @@ enum CredentialsStore {
     private static let passwordKeychainKey = "router_admin_password"
 
     static func load() -> SavedCredentials {
-        let defaults = UserDefaults.standard
-        let remember = defaults.bool(forKey: rememberMeKey)
-        let ip = defaults.string(forKey: routerIPKey) ?? "192.168.1.1"
-        let username = defaults.string(forKey: usernameKey) ?? "admin"
+        let remember = SharedAppStorage.bool(forKey: rememberMeKey, defaultValue: false)
+        let ip = SharedAppStorage.string(forKey: routerIPKey) ?? "192.168.1.1"
+        let username = SharedAppStorage.string(forKey: usernameKey) ?? "admin"
         let password = remember ? (KeychainService.load(forKey: passwordKeychainKey) ?? "") : ""
 
         return SavedCredentials(
@@ -86,7 +85,7 @@ enum CredentialsStore {
     }
 
     static func save(routerIP: String, username: String, password: String, rememberMe: Bool) {
-        let defaults = UserDefaults.standard
+        let defaults = SharedAppStorage.defaults
         defaults.set(routerIP, forKey: routerIPKey)
         defaults.set(username, forKey: usernameKey)
         defaults.set(rememberMe, forKey: rememberMeKey)
@@ -99,7 +98,7 @@ enum CredentialsStore {
     }
 
     static func clearSavedPassword() {
-        UserDefaults.standard.set(false, forKey: rememberMeKey)
+        SharedAppStorage.defaults.set(false, forKey: rememberMeKey)
         KeychainService.delete(forKey: passwordKeychainKey)
     }
 }

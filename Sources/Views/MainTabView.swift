@@ -2,28 +2,29 @@ import SwiftUI
 
 struct MainTabView: View {
     @EnvironmentObject private var dashboardViewModel: RouterDashboardViewModel
+    @EnvironmentObject private var dataTracker: MonthlyDataTrackerStore
     @State private var selectedTab: Int = 0
 
     var body: some View {
         ZStack(alignment: .bottom) {
             TabView(selection: $selectedTab) {
+                RouterStatusDashboardView()
+                    .tabItem {
+                        Label("Status", systemImage: "waveform.path.ecg")
+                    }
+                    .tag(0)
+
                 DevicesView()
                     .tabItem {
                         Label("Devices", systemImage: "laptopcomputer.and.iphone")
                     }
-                    .tag(0)
+                    .tag(1)
 
                 BlockedView()
                     .tabItem {
                         Label("Blocked", systemImage: "hand.raised.fill")
                     }
                     .badge(dashboardViewModel.blockedTabBadgeCount)
-                    .tag(1)
-
-                AccessControlView()
-                    .tabItem {
-                        Label("Access", systemImage: "shield.lefthalf.filled")
-                    }
                     .tag(2)
 
                 WiFiSettingsView()
@@ -51,7 +52,7 @@ struct MainTabView: View {
         }
         .animation(.spring(response: 0.3, dampingFraction: 0.85), value: dashboardViewModel.banner)
         .task {
-            await dashboardViewModel.loadInitialDataIfNeeded()
+            await dashboardViewModel.loadInitialDataIfNeeded(dataTracker: dataTracker)
         }
     }
 }

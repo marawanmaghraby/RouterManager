@@ -11,6 +11,18 @@ Payload/
 *.dSYM.zip
 *.dSYM
 
+# Signing certificates, provisioning profiles & local secrets (Public Repo Safety)
+*.p12
+*.cer
+*.mobileprovision
+*.key
+*.pem
+.env
+.env.*
+Secrets.swift
+LocalConfig.swift
+*.xcconfig
+
 # macOS / IDE
 .DS_Store
 .swiftpm/

@@ -75,12 +75,12 @@ final class NicknameStore: ObservableObject {
     }
 
     private func load() {
-        if let stored = userDefaults.dictionary(forKey: Self.storageKey) as? [String: String] {
+        if let stored = SharedAppStorage.dictionary(forKey: Self.storageKey) as? [String: String] {
             nicknames = stored
         }
     }
 
     private func persist() {
-        userDefaults.set(nicknames, forKey: Self.storageKey)
+        SharedAppStorage.defaults.set(nicknames, forKey: Self.storageKey)
     }
 }
