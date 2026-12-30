@@ -110,7 +110,7 @@ final class MonthlyDataTrackerStore: ObservableObject {
         persist()
     }
 
-    static func formatBytes(_ bytes: UInt64) -> String {
+    nonisolated static func formatBytes(_ bytes: UInt64) -> String {
         let gb = Double(bytes) / 1_073_741_824.0
         if gb >= 1.0 {
             return String(format: "%.2f GB", gb)

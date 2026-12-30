@@ -272,7 +272,7 @@ final class WakeOnLANStore: ObservableObject {
         load()
     }
 
-    static func loadDevicesSnapshot() -> [WoLDevice] {
+    nonisolated static func loadDevicesSnapshot() -> [WoLDevice] {
         guard let data = SharedAppStorage.data(forKey: storageKey),
               let decoded = try? JSONDecoder().decode([WoLDevice].self, from: data) else {
             return []

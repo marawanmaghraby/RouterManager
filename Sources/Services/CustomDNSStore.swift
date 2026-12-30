@@ -63,11 +63,11 @@ final class CustomDNSStore: ObservableObject {
         Self.validatedNextDNSURL(nextDNSUpdateURL) != nil
     }
 
-    static func validatedNextDNSURL(_ raw: String) -> URL? {
+    nonisolated static func validatedNextDNSURL(_ raw: String) -> URL? {
         NextDNSQuickLinker.validatedURL(raw)
     }
 
-    static func nextDNSValidationError(for raw: String, isRequired: Bool = false) -> String? {
+    nonisolated static func nextDNSValidationError(for raw: String, isRequired: Bool = false) -> String? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty {
             return isRequired ? "Enter your NextDNS Update URL." : nil
