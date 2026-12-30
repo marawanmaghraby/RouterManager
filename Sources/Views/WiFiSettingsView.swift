@@ -703,7 +703,8 @@ struct WiFiSettingsView: View {
             "SSID 2 Log (Passwords & CSRF Redacted):\n\(d.wlanSSID2DebugRaw.isEmpty ? "N/A" : d.wlanSSID2DebugRaw)",
             "Probe Log:\n\(d.probeLog.isEmpty ? "N/A" : d.probeLog)",
             "GET (Passwords Redacted):\n\(d.wlanBasicGetRaw.isEmpty ? "N/A" : d.wlanBasicGetRaw)",
-            "Last POST (Passwords & CSRF Redacted):\n\(d.wlanBasicPostRaw.isEmpty ? "N/A" : d.wlanBasicPostRaw)"
+            "Last POST (Passwords & CSRF Redacted):\n\(d.wlanBasicPostRaw.isEmpty ? "N/A" : d.wlanBasicPostRaw)",
+            "Last DSL Response (\(d.vdslEndpoint)):\n\(d.vdslGetRaw.isEmpty ? "N/A" : d.vdslGetRaw)"
         ].joined(separator: "\n\n")
     }
 

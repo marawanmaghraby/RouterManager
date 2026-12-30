@@ -708,12 +708,13 @@ struct RouterDNSConfig: Hashable, Equatable, Sendable {
     )
 }
 
-// MARK: - VDSL Line Health & WAN Traffic Models
+// MARK: - VDSL Line Health Models
 
 enum LineHealthLevel: String, Equatable, Hashable, Sendable {
     case good
     case fair
     case poor
+    case connected
     case unknown
 
     var title: String {
@@ -721,6 +722,7 @@ enum LineHealthLevel: String, Equatable, Hashable, Sendable {
         case .good: return "Good"
         case .fair: return "Fair"
         case .poor: return "Poor"
+        case .connected: return "Up"
         case .unknown: return "Unknown"
         }
     }
@@ -732,20 +734,26 @@ struct VDSLLineStats: Equatable, Hashable, Sendable {
     var modulation: String
     var actualDownKbps: Double
     var actualUpKbps: Double
-    var maxDownKbps: Double
-    var maxUpKbps: Double
+    var maxDownKbps: Double?
+    var maxUpKbps: Double?
     var snrDownDB: Double?
     var snrUpDB: Double?
     var attenuationDownDB: Double?
     var attenuationUpDB: Double?
-    var rxBytes: UInt64?
-    var txBytes: UInt64?
     var uptimeSeconds: Int?
 
     var actualDownMbps: Double { actualDownKbps / 1000.0 }
     var actualUpMbps: Double { actualUpKbps / 1000.0 }
-    var maxDownMbps: Double { maxDownKbps / 1000.0 }
-    var maxUpMbps: Double { maxUpKbps / 1000.0 }
+    var maxDownMbps: Double? { maxDownKbps.map { $0 / 1000.0 } }
+    var maxUpMbps: Double? { maxUpKbps.map { $0 / 1000.0 } }
+
+    var isLinkUp: Bool {
+        let lower = linkStatus.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if lower == "up" || lower.contains("showtime") || lower == "connected" || lower == "active" {
+            return true
+        }
+        return actualDownKbps > 0
+    }
 
     /// Standard VDSL2 SNR Margin rating: >= 10 dB Good, 6..<10 dB Fair, < 6 dB Poor
     var snrHealth: LineHealthLevel {
@@ -763,14 +771,13 @@ struct VDSLLineStats: Equatable, Hashable, Sendable {
         return .poor
     }
 
+    /// Overall badge is based strictly on downstream SNR Margin when present.
+    /// If SNR Margin is missing while the link is Up, shows a neutral "Up" badge instead of forcing "Good".
     var overallHealth: LineHealthLevel {
-        let levels = [snrHealth, attenuationHealth].filter { $0 != .unknown }
-        if levels.isEmpty {
-            return actualDownKbps > 0 ? .good : .unknown
+        if snrDownDB != nil {
+            return snrHealth
         }
-        if levels.contains(.poor) { return .poor }
-        if levels.contains(.fair) { return .fair }
-        return .good
+        return isLinkUp ? .connected : .unknown
     }
 
     static let empty = VDSLLineStats(
@@ -779,22 +786,14 @@ struct VDSLLineStats: Equatable, Hashable, Sendable {
         modulation: "VDSL2",
         actualDownKbps: 0,
         actualUpKbps: 0,
-        maxDownKbps: 0,
-        maxUpKbps: 0,
+        maxDownKbps: nil,
+        maxUpKbps: nil,
         snrDownDB: nil,
         snrUpDB: nil,
         attenuationDownDB: nil,
         attenuationUpDB: nil,
-        rxBytes: nil,
-        txBytes: nil,
         uptimeSeconds: nil
     )
-}
-
-struct WANTrafficCounters: Equatable, Hashable, Sendable {
-    let downBytes: UInt64
-    let upBytes: UInt64
-    let endpointPath: String
 }
 
 // MARK: - DHCP Static IP Lease

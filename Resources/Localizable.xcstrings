@@ -1141,193 +1141,6 @@
         }
       }
     },
-    "Monthly Data Tracker": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Monthly Data Tracker"
-          }
-        },
-        "ar": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "عداد الاستهلاك الشهري"
-          }
-        }
-      }
-    },
-    "Set Quota": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Set Quota"
-          }
-        },
-        "ar": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "تحديد الباقة"
-          }
-        }
-      }
-    },
-    "Set Monthly Quota": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Set Monthly Quota"
-          }
-        },
-        "ar": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "تحديد الباقة الشهرية"
-          }
-        }
-      }
-    },
-    "Monthly Quota (GB)": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Monthly Quota (GB)"
-          }
-        },
-        "ar": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "حجم الباقة الشهرية (جيجابايت)"
-          }
-        }
-      }
-    },
-    "Quick Presets": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Quick Presets"
-          }
-        },
-        "ar": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "باقات سريعة"
-          }
-        }
-      }
-    },
-    "Remaining": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Remaining"
-          }
-        },
-        "ar": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "المتبقي"
-          }
-        }
-      }
-    },
-    "Sync Router": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Sync Router"
-          }
-        },
-        "ar": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "مزامنة الراوتر"
-          }
-        }
-      }
-    },
-    "Reset Cycle": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Reset Cycle"
-          }
-        },
-        "ar": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "تصفير الدورة"
-          }
-        }
-      }
-    },
-    "Reset Monthly Data Cycle?": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Reset Monthly Data Cycle?"
-          }
-        },
-        "ar": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "تصفير دورة الاستهلاك الشهري؟"
-          }
-        }
-      }
-    },
-    "Reset to 0 GB": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Reset to 0 GB"
-          }
-        },
-        "ar": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "تصفير إلى 0 GB"
-          }
-        }
-      }
-    },
-    "This resets your tracked Download and Upload totals to 0 GB starting today.": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "This resets your tracked Download and Upload totals to 0 GB starting today."
-          }
-        },
-        "ar": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "سيتم تصفير إجمالي التحميل والرفع إلى 0 GB بداية من اليوم."
-          }
-        }
-      }
-    },
     "Ping & Jitter Monitor": {
       "extractionState": "manual",
       "localizations": {
@@ -4639,6 +4452,74 @@
           "stringUnit": {
             "state": "translated",
             "value": "مفتوحة / بدون تشفير"
+          }
+        }
+      }
+    },
+    "Up": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Up"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "متصل"
+          }
+        }
+      }
+    },
+    "Last DSL Response": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Last DSL Response"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "آخر استجابة لخط DSL"
+          }
+        }
+      }
+    },
+    "View Last DSL Response": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "View Last DSL Response"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "عرض آخر استجابة لخط DSL"
+          }
+        }
+      }
+    },
+    "Raw JSON returned by the router's DSL endpoint for field inspection.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Raw JSON returned by the router's DSL endpoint for field inspection."
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "استجابة JSON الخام من نقطة DSL بالراوتر لفحص أسماء الحقول."
           }
         }
       }

@@ -2,7 +2,6 @@ import SwiftUI
 
 struct MainTabView: View {
     @EnvironmentObject private var dashboardViewModel: RouterDashboardViewModel
-    @EnvironmentObject private var dataTracker: MonthlyDataTrackerStore
     @State private var selectedTab: Int = 0
 
     var body: some View {
@@ -52,7 +51,7 @@ struct MainTabView: View {
         }
         .animation(.spring(response: 0.3, dampingFraction: 0.85), value: dashboardViewModel.banner)
         .task {
-            await dashboardViewModel.loadInitialDataIfNeeded(dataTracker: dataTracker)
+            await dashboardViewModel.loadInitialDataIfNeeded()
         }
     }
 }

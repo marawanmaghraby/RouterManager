@@ -4,15 +4,12 @@ import UIKit
 struct RouterStatusDashboardView: View {
     @EnvironmentObject private var authViewModel: AuthViewModel
     @EnvironmentObject private var dashboardViewModel: RouterDashboardViewModel
-    @EnvironmentObject private var dataTracker: MonthlyDataTrackerStore
     @EnvironmentObject private var wolStore: WakeOnLANStore
 
     @State private var showRebootAlert: Bool = false
     @State private var showPPPoEAlert: Bool = false
-    @State private var showResetCycleAlert: Bool = false
-    @State private var showQuotaSheet: Bool = false
-    @State private var quotaInputText: String = ""
     @State private var showVDSLDiagnostics: Bool = false
+    @State private var showRawDSLSheet: Bool = false
     @State private var copiedDiagnostics: Bool = false
     @State private var showingSettingsSheet: Bool = false
 
@@ -43,25 +40,7 @@ struct RouterStatusDashboardView: View {
                     }
                 }
 
-                // 3. Monthly Data Tracker
-                Section {
-                    monthlyDataCard
-                } header: {
-                    HStack {
-                        Text("Monthly Data Tracker")
-                        Spacer()
-                        Button("Set Quota") {
-                            quotaInputText = String(Int(dataTracker.monthlyQuotaGB.rounded()))
-                            showQuotaSheet = true
-                        }
-                        .font(.caption.weight(.semibold))
-                        .textCase(nil)
-                    }
-                } footer: {
-                    Text("Persisted locally across router restarts & power outages. Cycle started \(dataTracker.cycleStartDate, style: .date).")
-                }
-
-                // 5. Ping & Jitter Monitor
+                // 2. Ping & Jitter Monitor
                 Section {
                     pingMonitorCard
                 } header: {
@@ -70,7 +49,7 @@ struct RouterStatusDashboardView: View {
                     Text("Compares Local Router (\(authViewModel.activeRouterIP)) vs External Servers (1.1.1.1 & 8.8.8.8) to isolate Wi-Fi lag from ISP lag.")
                 }
 
-                // 2. Quick Maintenance Actions
+                // 3. Quick Maintenance Actions
                 Section {
                     // Transmit Power Selector
                     VStack(alignment: .leading, spacing: 10) {
@@ -94,7 +73,7 @@ struct RouterStatusDashboardView: View {
                                     VStack(spacing: 2) {
                                         Text(option.title)
                                             .font(.subheadline.weight(.bold))
-                                        Text(option.subtitle)
+                                        Text(LocalizedStringKey(option.subtitle))
                                             .font(.caption2)
                                     }
                                     .frame(maxWidth: .infinity)
@@ -155,7 +134,7 @@ struct RouterStatusDashboardView: View {
                     Text("Quick Maintenance")
                 }
 
-                // 9 & 10. Tools: Wake-on-LAN & Router System Logs
+                // 4. Tools: Wake-on-LAN & Router System Logs
                 Section {
                     NavigationLink {
                         WakeOnLANView(allowRouterImport: true)
@@ -196,7 +175,7 @@ struct RouterStatusDashboardView: View {
                     Text("Tools & Diagnostics")
                 }
 
-                // VDSL / Maintenance Diagnostics
+                // 5. Line & Maintenance Diagnostics (with Last DSL Response)
                 Section {
                     DisclosureGroup("Line & Maintenance Diagnostics", isExpanded: $showVDSLDiagnostics) {
                         LabeledContent("VDSL Endpoint") {
@@ -204,24 +183,36 @@ struct RouterStatusDashboardView: View {
                                 .font(.caption.monospaced())
                                 .ltrTechnical()
                         }
+
                         if !dashboardViewModel.diagnostics.vdslGetRaw.isEmpty {
-                            Text(dashboardViewModel.diagnostics.vdslGetRaw)
-                                .font(.caption2.monospaced())
-                                .textSelection(.enabled)
-                                .ltrTechnical()
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("Last DSL Response")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.secondary)
+                                Text(dashboardViewModel.diagnostics.vdslGetRaw)
+                                    .font(.caption2.monospaced())
+                                    .textSelection(.enabled)
+                                    .lineLimit(12)
+                                    .ltrTechnical()
+                            }
+                            .padding(.vertical, 2)
                         }
+
                         if !dashboardViewModel.diagnostics.maintenanceRaw.isEmpty {
                             Text(dashboardViewModel.diagnostics.maintenanceRaw)
                                 .font(.caption2.monospaced())
                                 .textSelection(.enabled)
                                 .ltrTechnical()
                         }
+
                         Button {
-                            let d = dashboardViewModel.diagnostics
-                            UIPasteboard.general.string = [
-                                "VDSL (\(d.vdslEndpoint)):\n\(d.vdslGetRaw)",
-                                "Maintenance:\n\(d.maintenanceRaw)"
-                            ].joined(separator: "\n\n")
+                            showRawDSLSheet = true
+                        } label: {
+                            Label("View Last DSL Response", systemImage: "doc.text.magnifyingglass")
+                        }
+
+                        Button {
+                            UIPasteboard.general.string = combinedLineDebugText
                             copiedDiagnostics = true
                             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
                                 copiedDiagnostics = false
@@ -235,7 +226,7 @@ struct RouterStatusDashboardView: View {
             }
             .listStyle(.insetGrouped)
             .refreshable {
-                await dashboardViewModel.refreshVDSLAndTraffic(dataTracker: dataTracker)
+                await dashboardViewModel.refreshVDSLStats()
             }
             .navigationTitle("Router Status")
             .toolbar {
@@ -251,7 +242,7 @@ struct RouterStatusDashboardView: View {
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button {
                         Task {
-                            await dashboardViewModel.refreshVDSLAndTraffic(dataTracker: dataTracker)
+                            await dashboardViewModel.refreshVDSLStats()
                         }
                     } label: {
                         if dashboardViewModel.isLoadingVDSL {
@@ -266,7 +257,7 @@ struct RouterStatusDashboardView: View {
             }
             .task {
                 if !dashboardViewModel.vdslLoaded {
-                    await dashboardViewModel.refreshVDSLAndTraffic(dataTracker: dataTracker)
+                    await dashboardViewModel.refreshVDSLStats()
                 }
             }
             .alert("Reconnect PPPoE?", isPresented: $showPPPoEAlert) {
@@ -285,22 +276,22 @@ struct RouterStatusDashboardView: View {
             } message: {
                 Text("All Wi-Fi and LAN devices will disconnect for 60–90 seconds while the router restarts.")
             }
-            .alert("Reset Monthly Data Cycle?", isPresented: $showResetCycleAlert) {
-                Button("Cancel", role: .cancel) {}
-                Button("Reset to 0 GB", role: .destructive) {
-                    dataTracker.resetCycle()
-                    dashboardViewModel.showBanner("Monthly data tracker reset to 0 GB.", style: .success)
-                }
-            } message: {
-                Text("This resets your tracked Download and Upload totals to 0 GB starting today.")
-            }
-            .sheet(isPresented: $showQuotaSheet) {
-                quotaEditorSheet
-            }
             .sheet(isPresented: $showingSettingsSheet) {
                 AppSettingsSheet()
             }
+            .sheet(isPresented: $showRawDSLSheet) {
+                DSLResponseDebugSheet(debugText: combinedLineDebugText)
+            }
         }
+    }
+
+    private var combinedLineDebugText: String {
+        let d = dashboardViewModel.diagnostics
+        return [
+            "VDSL Endpoint: \(d.vdslEndpoint)",
+            "Last DSL Response:\n\(d.vdslGetRaw.isEmpty ? "No DSL response captured yet. Pull to refresh." : d.vdslGetRaw)",
+            "Maintenance:\n\(d.maintenanceRaw.isEmpty ? "N/A" : d.maintenanceRaw)"
+        ].joined(separator: "\n\n")
     }
 
     // MARK: - VDSL Card
@@ -327,8 +318,8 @@ struct RouterStatusDashboardView: View {
                     )
                     vdslMetricBox(
                         title: "Max Attainable",
-                        primary: String(format: "↓ %.1f Mbps", stats.maxDownMbps),
-                        secondary: String(format: "↑ %.1f Mbps", stats.maxUpMbps),
+                        primary: stats.maxDownMbps.map { String(format: "↓ %.1f Mbps", $0) } ?? "—",
+                        secondary: stats.maxUpMbps.map { String(format: "↑ %.1f Mbps", $0) } ?? "—",
                         tint: .teal
                     )
                 }
@@ -391,78 +382,6 @@ struct RouterStatusDashboardView: View {
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .fill(Color(.tertiarySystemGroupedBackground))
         )
-    }
-
-    // MARK: - Monthly Data Card
-
-    private var monthlyDataCard: some View {
-        let barColor: Color = {
-            if dataTracker.progressFraction >= 0.9 { return .red }
-            if dataTracker.progressFraction >= 0.75 { return .orange }
-            return .blue
-        }()
-
-        return VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .firstTextBaseline) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(String(format: "%.2f GB", dataTracker.totalUsedGB))
-                        .font(.title2.weight(.bold).monospacedDigit())
-                        .ltrTechnical()
-                    Text(String(format: "of %.0f GB monthly quota (%d%%)", dataTracker.monthlyQuotaGB, dataTracker.percentUsed))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
-                VStack(alignment: .trailing, spacing: 2) {
-                    Text(String(format: "%.2f GB", dataTracker.remainingGB))
-                        .font(.headline.weight(.semibold).monospacedDigit())
-                        .foregroundStyle(barColor)
-                        .ltrTechnical()
-                    Text("Remaining")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                }
-            }
-
-            ProgressView(value: dataTracker.progressFraction)
-                .tint(barColor)
-                .scaleEffect(x: 1, y: 1.6, anchor: .center)
-
-            HStack {
-                Label("Down: \(MonthlyDataTrackerStore.formatBytes(dataTracker.accumulatedDownBytes))", systemImage: "arrow.down.circle.fill")
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.blue)
-                Spacer()
-                Label("Up: \(MonthlyDataTrackerStore.formatBytes(dataTracker.accumulatedUpBytes))", systemImage: "arrow.up.circle.fill")
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.purple)
-            }
-
-            HStack(spacing: 10) {
-                Button {
-                    Task {
-                        await dashboardViewModel.refreshVDSLAndTraffic(dataTracker: dataTracker)
-                    }
-                } label: {
-                    Label("Sync Router", systemImage: "arrow.clockwise")
-                        .font(.caption.weight(.semibold))
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-
-                Button(role: .destructive) {
-                    showResetCycleAlert = true
-                } label: {
-                    Label("Reset Cycle", systemImage: "arrow.counterclockwise")
-                        .font(.caption.weight(.semibold))
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-            }
-        }
-        .padding(.vertical, 4)
     }
 
     // MARK: - Ping & Jitter Monitor Card
@@ -567,50 +486,6 @@ struct RouterStatusDashboardView: View {
         )
     }
 
-    private var quotaEditorSheet: some View {
-        NavigationStack {
-            Form {
-                Section {
-                    TextField("Monthly Quota (GB)", text: $quotaInputText)
-                        .keyboardType(.numberPad)
-                } header: {
-                    Text("Monthly Quota (GB)")
-                } footer: {
-                    Text("Common Egypt WE Home Internet plans: 140 GB, 200 GB, 250 GB, 400 GB, 600 GB, 1000 GB.")
-                }
-
-                Section("Quick Presets") {
-                    HStack(spacing: 8) {
-                        ForEach([140, 200, 250, 400, 600], id: \.self) { gb in
-                            Button("\(gb)") {
-                                quotaInputText = "\(gb)"
-                            }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
-                        }
-                    }
-                }
-            }
-            .navigationTitle("Set Monthly Quota")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { showQuotaSheet = false }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Save") {
-                        if let val = Double(quotaInputText.trimmingCharacters(in: .whitespacesAndNewlines)), val >= 1 {
-                            dataTracker.setQuotaGB(val)
-                        }
-                        showQuotaSheet = false
-                    }
-                    .disabled((Double(quotaInputText) ?? 0) < 1)
-                }
-            }
-        }
-        .presentationDetents([.medium])
-    }
-
     // MARK: - Styling Helpers
 
     private func color(for level: LineHealthLevel) -> Color {
@@ -618,14 +493,23 @@ struct RouterStatusDashboardView: View {
         case .good: return .green
         case .fair: return .orange
         case .poor: return .red
+        case .connected: return .blue
         case .unknown: return .secondary
         }
     }
 
     private func healthBadge(_ level: LineHealthLevel) -> some View {
-        BadgePill(
+        let icon: String
+        switch level {
+        case .good: icon = "checkmark.circle.fill"
+        case .fair: icon = "exclamationmark.circle.fill"
+        case .poor: icon = "xmark.octagon.fill"
+        case .connected: icon = "arrow.up.circle.fill"
+        case .unknown: icon = "questionmark.circle"
+        }
+        return BadgePill(
             text: level.title,
-            systemImage: level == .good ? "checkmark.circle.fill" : (level == .fair ? "exclamationmark.circle.fill" : (level == .poor ? "xmark.octagon.fill" : "questionmark.circle")),
+            systemImage: icon,
             tint: color(for: level)
         )
     }
@@ -643,6 +527,58 @@ struct RouterStatusDashboardView: View {
         case .good: return "checkmark.seal.fill"
         case .warning: return "exclamationmark.triangle.fill"
         case .critical: return "xmark.octagon.fill"
+        }
+    }
+}
+
+// MARK: - Last DSL Response Debug Info Sheet
+
+private struct DSLResponseDebugSheet: View {
+    let debugText: String
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var copied = false
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("Raw JSON returned by the router's DSL endpoint for field inspection.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+
+                    Text(debugText)
+                        .font(.caption2.monospaced())
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(12)
+                        .background(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .fill(Color(.secondarySystemGroupedBackground))
+                        )
+                        .ltrTechnical()
+                }
+                .padding()
+            }
+            .background(Color(.systemGroupedBackground))
+            .navigationTitle("Last DSL Response")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Done") { dismiss() }
+                }
+                ToolbarItem(placement: .primaryAction) {
+                    Button {
+                        UIPasteboard.general.string = debugText
+                        copied = true
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                            copied = false
+                        }
+                    } label: {
+                        Label(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc")
+                    }
+                }
+            }
         }
     }
 }

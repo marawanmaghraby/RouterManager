@@ -6,7 +6,6 @@ struct DevicesView: View {
     @EnvironmentObject private var dashboardViewModel: RouterDashboardViewModel
     @EnvironmentObject private var nicknameStore: NicknameStore
     @EnvironmentObject private var wolStore: WakeOnLANStore
-    @EnvironmentObject private var dataTracker: MonthlyDataTrackerStore
     @EnvironmentObject private var dismissedStore: DismissedDevicesStore
 
     @State private var editingTarget: DeviceNicknameTarget?
@@ -100,7 +99,7 @@ struct DevicesView: View {
                             actionTitle: dashboardViewModel.searchText.isEmpty ? "Refresh" : "Clear Search"
                         ) {
                             if dashboardViewModel.searchText.isEmpty {
-                                Task { await dashboardViewModel.refreshAll(dataTracker: dataTracker) }
+                                Task { await dashboardViewModel.refreshAll() }
                             } else {
                                 dashboardViewModel.searchText = ""
                             }
@@ -221,7 +220,7 @@ struct DevicesView: View {
             }
             .listStyle(.insetGrouped)
             .refreshable {
-                await dashboardViewModel.refreshAll(dataTracker: dataTracker)
+                await dashboardViewModel.refreshAll()
             }
             .searchable(
                 text: $dashboardViewModel.searchText,
@@ -251,7 +250,7 @@ struct DevicesView: View {
                         if !dismissedStore.dismissedMACs.isEmpty {
                             Button {
                                 dismissedStore.clearAll()
-                                Task { await dashboardViewModel.refreshAll(dataTracker: dataTracker) }
+                                Task { await dashboardViewModel.refreshAll() }
                             } label: {
                                 Label("Restore Removed Offline (\(dismissedStore.dismissedMACs.count))", systemImage: "arrow.uturn.backward")
                             }
@@ -270,7 +269,7 @@ struct DevicesView: View {
                     .accessibilityLabel("Device Actions")
 
                     Button {
-                        Task { await dashboardViewModel.refreshAll(dataTracker: dataTracker) }
+                        Task { await dashboardViewModel.refreshAll() }
                     } label: {
                         if dashboardViewModel.isLoading {
                             ProgressView()

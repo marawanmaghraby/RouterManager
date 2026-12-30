@@ -39,6 +39,7 @@ struct RouterStatusWidgetView: View {
         case "good": return .green
         case "fair": return .orange
         case "poor": return .red
+        case "connected": return .blue
         default: return .secondary
         }
     }

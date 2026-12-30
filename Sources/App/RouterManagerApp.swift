@@ -7,7 +7,6 @@ struct RouterManagerApp: App {
     @StateObject private var nicknameStore: NicknameStore
     @StateObject private var customDNSStore: CustomDNSStore
     @StateObject private var wolStore: WakeOnLANStore
-    @StateObject private var dataTracker: MonthlyDataTrackerStore
     @StateObject private var dismissedStore: DismissedDevicesStore
     @StateObject private var appSettings: AppSettingsStore
 
@@ -18,7 +17,6 @@ struct RouterManagerApp: App {
         let store = NicknameStore()
         let dnsStore = CustomDNSStore()
         let wol = WakeOnLANStore()
-        let tracker = MonthlyDataTrackerStore()
         let dismissed = DismissedDevicesStore()
         let settings = AppSettingsStore()
 
@@ -35,7 +33,6 @@ struct RouterManagerApp: App {
         _nicknameStore = StateObject(wrappedValue: store)
         _customDNSStore = StateObject(wrappedValue: dnsStore)
         _wolStore = StateObject(wrappedValue: wol)
-        _dataTracker = StateObject(wrappedValue: tracker)
         _dismissedStore = StateObject(wrappedValue: dismissed)
         _appSettings = StateObject(wrappedValue: settings)
     }
@@ -48,7 +45,6 @@ struct RouterManagerApp: App {
                 .environmentObject(nicknameStore)
                 .environmentObject(customDNSStore)
                 .environmentObject(wolStore)
-                .environmentObject(dataTracker)
                 .environmentObject(dismissedStore)
                 .environmentObject(appSettings)
                 .environment(\.locale, appSettings.resolvedLocale)

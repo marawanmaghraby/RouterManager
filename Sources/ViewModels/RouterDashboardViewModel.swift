@@ -265,13 +265,13 @@ final class RouterDashboardViewModel: ObservableObject {
 
     // MARK: - Data Loading
 
-    func loadInitialDataIfNeeded(dataTracker: MonthlyDataTrackerStore? = nil) async {
+    func loadInitialDataIfNeeded() async {
         if devices.isEmpty && lastUpdated == nil {
-            await refreshAll(dataTracker: dataTracker)
+            await refreshAll()
         }
     }
 
-    func refreshAll(dataTracker: MonthlyDataTrackerStore? = nil) async {
+    func refreshAll() async {
         isLoading = true
         errorMessage = nil
 
@@ -313,19 +313,12 @@ final class RouterDashboardViewModel: ObservableObject {
                 dnsError = error.localizedDescription
             }
 
-            // Preload VDSL line stats & WAN traffic counters
+            // Preload VDSL line health metrics
             do {
                 let stats = try await api.fetchVDSLLineStats()
                 vdslStats = stats
                 vdslLoaded = true
                 vdslError = nil
-                if let tracker = dataTracker {
-                    if let rx = stats.rxBytes, let tx = stats.txBytes, (rx > 0 || tx > 0) {
-                        tracker.ingestRouterCounters(downBytes: rx, upBytes: tx)
-                    } else if let counters = try? await api.fetchWANTrafficCounters() {
-                        tracker.ingestRouterCounters(downBytes: counters.downBytes, upBytes: counters.upBytes)
-                    }
-                }
             } catch let vdslErr as RouterError {
                 if vdslErr != .sessionExpired {
                     vdslError = vdslErr.localizedDescription
@@ -775,9 +768,9 @@ final class RouterDashboardViewModel: ObservableObject {
         }
     }
 
-    // MARK: - VDSL Line Health, Traffic, Ping & Maintenance
+    // MARK: - VDSL Line Health, Ping & Maintenance
 
-    func refreshVDSLAndTraffic(dataTracker: MonthlyDataTrackerStore? = nil) async {
+    func refreshVDSLStats() async {
         isLoadingVDSL = true
         vdslError = nil
         defer { isLoadingVDSL = false }
@@ -786,14 +779,6 @@ final class RouterDashboardViewModel: ObservableObject {
             let stats = try await api.fetchVDSLLineStats()
             vdslStats = stats
             vdslLoaded = true
-
-            if let tracker = dataTracker {
-                if let rx = stats.rxBytes, let tx = stats.txBytes, (rx > 0 || tx > 0) {
-                    tracker.ingestRouterCounters(downBytes: rx, upBytes: tx)
-                } else if let counters = try? await api.fetchWANTrafficCounters() {
-                    tracker.ingestRouterCounters(downBytes: counters.downBytes, upBytes: counters.upBytes)
-                }
-            }
         } catch let routerError as RouterError {
             if routerError == .sessionExpired {
                 onSessionExpired?()

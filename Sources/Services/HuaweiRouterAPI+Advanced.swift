@@ -1,7 +1,7 @@
 import Foundation
 
 // MARK: - Huawei HG630 V2 Advanced Modules API Extension
-// Covers: VDSL Line Health, WAN Traffic Counters, PPPoE Reconnect, Reboot,
+// Covers: VDSL Line Health, PPPoE Reconnect, Reboot,
 // Wi-Fi Channel & Transmit Power, DHCP Static IP Leases, and System Logs.
 
 extension HuaweiRouterAPI {
@@ -94,7 +94,7 @@ extension HuaweiRouterAPI {
             let dslObj = objects.first { obj in
                 obj.keys.contains { key in
                     let k = key.lowercased()
-                    return k.contains("curr") || k.contains("snr") || k.contains("attenuation") || k.contains("downstream") || k.contains("upstream") || k.contains("maxrate") || k.contains("modulation")
+                    return k.contains("curr") || k.contains("snr") || k.contains("margin") || k.contains("attenuation") || k.contains("downstream") || k.contains("upstream") || k.contains("maxrate") || k.contains("modulation")
                 }
             }
 
@@ -103,76 +103,212 @@ extension HuaweiRouterAPI {
                 continue
             }
 
-            diagnostics.vdslGetRaw = "GET \(path) (HTTP \(response.statusCode))\n\(formatPrettyJSON([obj]))"
+            diagnostics.vdslGetRaw = "GET \(path) (HTTP \(response.statusCode))\n\(formatPrettyJSON(objects))"
             return parseVDSLStats(from: obj, endpointPath: path)
         }
         return nil
     }
 
     private func parseVDSLStats(from raw: [String: JSONValue], endpointPath: String) -> VDSLLineStats {
-        func parseRateKbps(_ keys: [String]) -> Double {
-            guard let val = raw.firstValue(forCaseInsensitiveKeys: keys)?.value.doubleValue else { return 0 }
-            // Some Huawei firmwares return bps (> 500_000) instead of kbps
-            return val > 500_000 ? (val / 1000.0) : val
+        func extractNumeric(from value: JSONValue) -> (number: Double, rawString: String?)? {
+            switch value {
+            case .int(let i):
+                return (Double(i), nil)
+            case .double(let d):
+                return (d, nil)
+            case .string(let str):
+                let trimmed = str.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty else { return nil }
+                // Match optional sign + integer/decimal number even when followed by units like "kbps", "Mbps", "dB"
+                let pattern = #"[-+]?\d+(?:\.\d+)?"#
+                guard let regex = try? NSRegularExpression(pattern: pattern),
+                      let match = regex.firstMatch(in: trimmed, range: NSRange(trimmed.startIndex..<trimmed.endIndex, in: trimmed)),
+                      let range = Range(match.range, in: trimmed),
+                      let num = Double(trimmed[range]) else {
+                    return nil
+                }
+                return (num, trimmed)
+            default:
+                return nil
+            }
         }
 
-        func parseDecibels(_ keys: [String]) -> Double? {
-            guard let val = raw.firstValue(forCaseInsensitiveKeys: keys)?.value else { return nil }
-            if case .string(let s) = val, s.contains(".") {
-                return val.doubleValue
+        func convertRateToKbps(from value: JSONValue) -> Double? {
+            guard let parsed = extractNumeric(from: value) else { return nil }
+            let lowerUnit = parsed.rawString?.lowercased() ?? ""
+            if lowerUnit.contains("mbps") || lowerUnit.contains("mb/s") {
+                return parsed.number * 1000.0
             }
-            guard let num = val.doubleValue else { return nil }
-            // Huawei TR-069 often reports SNR & Attenuation in tenths of dB (e.g. 125 = 12.5 dB)
-            if abs(num) > 65.0 {
-                return num / 10.0
+            if lowerUnit.contains("kbps") || lowerUnit.contains("kb/s") {
+                return parsed.number
             }
-            return num
+            if lowerUnit.contains("bps") && !lowerUnit.contains("kbps") && !lowerUnit.contains("mbps") {
+                return parsed.number / 1000.0
+            }
+            // Some Huawei firmwares return raw bps (> 500_000) instead of kbps
+            return parsed.number > 500_000 ? (parsed.number / 1000.0) : parsed.number
+        }
+
+        func parseRateKbps(
+            _ keys: [String],
+            fuzzyMatch: ((String) -> Bool)? = nil
+        ) -> Double? {
+            if let direct = raw.firstValue(forCaseInsensitiveKeys: keys),
+               let kbps = convertRateToKbps(from: direct.value) {
+                return kbps
+            }
+            if let predicate = fuzzyMatch {
+                for key in raw.keys.sorted() {
+                    if predicate(key.lowercased()),
+                       let val = raw[key],
+                       let kbps = convertRateToKbps(from: val) {
+                        return kbps
+                    }
+                }
+            }
+            return nil
+        }
+
+        func convertDecibels(from value: JSONValue, tenthThreshold: Double) -> Double? {
+            guard let parsed = extractNumeric(from: value) else { return nil }
+            let rawStr = parsed.rawString ?? ""
+            let lower = rawStr.lowercased()
+
+            // Explicit tenth-of-dB unit (e.g. "0.1dB")
+            if lower.contains("0.1") {
+                return parsed.number / 10.0
+            }
+            // Already decimal string (e.g. "18.5" or "18.5 dB") or non-integer Double -> keep as is
+            if rawStr.contains(".") || parsed.number.truncatingRemainder(dividingBy: 1.0) != 0 {
+                return parsed.number
+            }
+            // Huawei TR-069 often reports integer tenths of dB (e.g. 185 -> 18.5 dB, 120 -> 12.0 dB)
+            if abs(parsed.number) > tenthThreshold {
+                return parsed.number / 10.0
+            }
+            return parsed.number
+        }
+
+        func parseDecibels(
+            _ keys: [String],
+            tenthThreshold: Double,
+            fuzzyMatch: ((String) -> Bool)? = nil
+        ) -> Double? {
+            if let direct = raw.firstValue(forCaseInsensitiveKeys: keys),
+               let db = convertDecibels(from: direct.value, tenthThreshold: tenthThreshold) {
+                return db
+            }
+            if let predicate = fuzzyMatch {
+                for key in raw.keys.sorted() {
+                    if predicate(key.lowercased()),
+                       let val = raw[key],
+                       let db = convertDecibels(from: val, tenthThreshold: tenthThreshold) {
+                        return db
+                    }
+                }
+            }
+            return nil
         }
 
         let actualDown = parseRateKbps([
             "DownstreamCurrRate", "DownCurrRate", "CurrDownRate", "ActualDownRate",
-            "DownstreamActualRate", "DownRate", "DataRateDown", "X_DownstreamCurrRate"
-        ])
+            "DownstreamActualRate", "DownRate", "DataRateDown", "X_DownstreamCurrRate",
+            "DownstreamBitRate", "DownBitRate"
+        ]) ?? 0
+
         let actualUp = parseRateKbps([
             "UpstreamCurrRate", "UpCurrRate", "CurrUpRate", "ActualUpRate",
-            "UpstreamActualRate", "UpRate", "DataRateUp", "X_UpstreamCurrRate"
-        ])
-        let maxDown = parseRateKbps([
-            "DownstreamMaxRate", "DownMaxRate", "MaxDownRate", "DownstreamAttainableRate",
-            "AttainableDownRate", "MaxRateDown", "X_DownstreamMaxRate"
-        ])
-        let maxUp = parseRateKbps([
-            "UpstreamMaxRate", "UpMaxRate", "MaxUpRate", "UpstreamAttainableRate",
-            "AttainableUpRate", "MaxRateUp", "X_UpstreamMaxRate"
-        ])
+            "UpstreamActualRate", "UpRate", "DataRateUp", "X_UpstreamCurrRate",
+            "UpstreamBitRate", "UpBitRate"
+        ]) ?? 0
 
-        let snrDown = parseDecibels([
-            "DownstreamNoiseMargin", "DownNoiseMargin", "DownstreamSNRMargin",
-            "DownSNR", "SNRDown", "NoiseMarginDown", "X_DownstreamNoiseMargin"
-        ])
-        let snrUp = parseDecibels([
-            "UpstreamNoiseMargin", "UpNoiseMargin", "UpstreamSNRMargin",
-            "UpSNR", "SNRUp", "NoiseMarginUp", "X_UpstreamNoiseMargin"
-        ])
+        let maxDown = parseRateKbps(
+            [
+                "DownMaxRate", "MaxDownRate", "DownstreamMaxRate",
+                "DownMaxBitRate", "DownstreamMaxBitRate",
+                "DownAttainableRate", "DownstreamAttainableRate", "AttainableDownRate",
+                "MaxRateDown", "MaxBitRateDown", "MaxDownstreamRate",
+                "X_DownstreamMaxRate", "X_DownMaxRate",
+                "DownMaxDataRate", "DownstreamMaxDataRate"
+            ],
+            fuzzyMatch: { k in
+                (k.contains("max") || k.contains("attain"))
+                    && (k.contains("rate") || k.contains("bit") || k.contains("speed"))
+                    && (k.contains("down") || k.hasPrefix("ds"))
+                    && !k.contains("err") && !k.contains("power")
+            }
+        )
 
-        let attDown = parseDecibels([
-            "DownstreamAttenuation", "DownAttenuation", "LineAttenuationDown",
-            "AttenuationDown", "X_DownstreamAttenuation"
-        ])
-        let attUp = parseDecibels([
-            "UpstreamAttenuation", "UpAttenuation", "LineAttenuationUp",
-            "AttenuationUp", "X_UpstreamAttenuation"
-        ])
+        let maxUp = parseRateKbps(
+            [
+                "UpMaxRate", "MaxUpRate", "UpstreamMaxRate",
+                "UpMaxBitRate", "UpstreamMaxBitRate",
+                "UpAttainableRate", "UpstreamAttainableRate", "AttainableUpRate",
+                "MaxRateUp", "MaxBitRateUp", "MaxUpstreamRate",
+                "X_UpstreamMaxRate", "X_UpMaxRate",
+                "UpMaxDataRate", "UpstreamMaxDataRate"
+            ],
+            fuzzyMatch: { k in
+                (k.contains("max") || k.contains("attain"))
+                    && (k.contains("rate") || k.contains("bit") || k.contains("speed"))
+                    && (k.contains("up") || k.hasPrefix("us"))
+                    && !k.contains("err") && !k.contains("power") && !k.contains("uptime")
+            }
+        )
+
+        let snrDown = parseDecibels(
+            [
+                "DownNoiseMargin", "DownMargin", "DownSnrMargin", "DownSNR",
+                "DownstreamNoiseMargin", "DownstreamSnrMargin", "DownstreamSNR", "DownstreamMargin",
+                "SnrMarginDown", "NoiseMarginDown", "SNRDown", "LineSnrDown",
+                "X_DownstreamNoiseMargin", "X_DownNoiseMargin", "X_DownSnr", "DownstreamSnr"
+            ],
+            tenthThreshold: 45.0,
+            fuzzyMatch: { k in
+                (k.contains("snr") || k.contains("noise") || k.contains("margin"))
+                    && (k.contains("down") || k.hasPrefix("ds"))
+            }
+        )
+
+        let snrUp = parseDecibels(
+            [
+                "UpNoiseMargin", "UpMargin", "UpSnrMargin", "UpSNR",
+                "UpstreamNoiseMargin", "UpstreamSnrMargin", "UpstreamSNR", "UpstreamMargin",
+                "SnrMarginUp", "NoiseMarginUp", "SNRUp", "LineSnrUp",
+                "X_UpstreamNoiseMargin", "X_UpNoiseMargin", "X_UpSnr", "UpstreamSnr"
+            ],
+            tenthThreshold: 45.0,
+            fuzzyMatch: { k in
+                (k.contains("snr") || k.contains("noise") || k.contains("margin"))
+                    && (k.contains("up") || k.hasPrefix("us"))
+                    && !k.contains("uptime")
+            }
+        )
+
+        let attDown = parseDecibels(
+            [
+                "DownstreamAttenuation", "DownAttenuation", "LineAttenuationDown",
+                "AttenuationDown", "X_DownstreamAttenuation", "DownLineAttenuation"
+            ],
+            tenthThreshold: 65.0,
+            fuzzyMatch: { k in
+                k.contains("atten") && (k.contains("down") || k.hasPrefix("ds"))
+            }
+        )
+
+        let attUp = parseDecibels(
+            [
+                "UpstreamAttenuation", "UpAttenuation", "LineAttenuationUp",
+                "AttenuationUp", "X_UpstreamAttenuation", "UpLineAttenuation"
+            ],
+            tenthThreshold: 65.0,
+            fuzzyMatch: { k in
+                k.contains("atten") && (k.contains("up") || k.hasPrefix("us"))
+            }
+        )
 
         let status = raw.firstValue(forCaseInsensitiveKeys: ["Status", "LinkStatus", "LineStatus", "ConnectionStatus"])?.value.stringValue ?? (actualDown > 0 ? "Up" : "Unknown")
         let modulation = raw.firstValue(forCaseInsensitiveKeys: ["ModulationType", "Modulation", "StandardUsed", "LineType"])?.value.stringValue ?? "VDSL2"
-
-        let rxBytes = raw.firstValue(forCaseInsensitiveKeys: [
-            "TotalBytesReceived", "BytesReceived", "ReceiveBytes", "RxBytes", "DownBytes"
-        ])?.value.uint64Value
-        let txBytes = raw.firstValue(forCaseInsensitiveKeys: [
-            "TotalBytesSent", "BytesSent", "TransmitBytes", "TxBytes", "UpBytes"
-        ])?.value.uint64Value
         let uptime = raw.firstValue(forCaseInsensitiveKeys: ["ShowtimeStart", "UpTime", "Uptime"])?.value.intValue
 
         return VDSLLineStats(
@@ -187,78 +323,8 @@ extension HuaweiRouterAPI {
             snrUpDB: snrUp,
             attenuationDownDB: attDown,
             attenuationUpDB: attUp,
-            rxBytes: rxBytes,
-            txBytes: txBytes,
             uptimeSeconds: uptime
         )
-    }
-
-    // MARK: - 3. WAN Traffic Counters (Monthly Data Tracker)
-
-    func fetchWANTrafficCounters() async throws -> WANTrafficCounters? {
-        try await withAutoReauth {
-            try await fetchWANTrafficCountersOnce()
-        }
-    }
-
-    private func fetchWANTrafficCountersOnce() async throws -> WANTrafficCounters? {
-        var candidates: [String] = []
-        if let wan = discoveredWANPath { candidates.append(wan) }
-        if let dsl = discoveredVDSLPath { candidates.append(dsl) }
-        let extra = [
-            "/api/ntwk/wanstatus",
-            "/api/ntwk/WanStatus",
-            "/api/ntwk/wan",
-            "/api/ntwk/Wan",
-            "/api/ntwk/wan_stat",
-            "/api/ntwk/dslinfo",
-            "/api/ntwk/DslInfo",
-            "/api/system/traffic"
-        ]
-        for path in extra where !candidates.contains(path) {
-            candidates.append(path)
-        }
-
-        for path in candidates {
-            guard let (data, response) = try? await performGET(path: path, isXHR: true, refererPath: "/html/advance.html") else {
-                continue
-            }
-            if response.statusCode == 401 || response.statusCode == 403 {
-                throw RouterError.sessionExpired
-            }
-            guard response.statusCode == 200 else { continue }
-            let cleanData = HuaweiJSONSanitizer.sanitize(data)
-            let rawText = String(data: cleanData, encoding: .utf8) ?? ""
-            guard let objects = try? decodeJSONObjectArray(
-                from: cleanData,
-                rawText: rawText,
-                statusCode: response.statusCode,
-                endpointLabel: path
-            ) else { continue }
-
-            var bestDown: UInt64 = 0
-            var bestUp: UInt64 = 0
-            var foundAny = false
-
-            for obj in objects {
-                let down = obj.firstValue(forCaseInsensitiveKeys: [
-                    "TotalBytesReceived", "BytesReceived", "ReceiveBytes", "RxBytes", "DownBytes", "TotalRxBytes", "DownloadBytes"
-                ])?.value.uint64Value
-                let up = obj.firstValue(forCaseInsensitiveKeys: [
-                    "TotalBytesSent", "BytesSent", "TransmitBytes", "TxBytes", "UpBytes", "TotalTxBytes", "UploadBytes"
-                ])?.value.uint64Value
-                if down != nil || up != nil {
-                    foundAny = true
-                    bestDown = max(bestDown, down ?? 0)
-                    bestUp = max(bestUp, up ?? 0)
-                }
-            }
-
-            if foundAny {
-                return WANTrafficCounters(downBytes: bestDown, upBytes: bestUp, endpointPath: path)
-            }
-        }
-        return nil
     }
 
     // MARK: - 2. Quick Maintenance Actions (Reboot, PPPoE Reconnect, Wi-Fi Channel & Transmit Power)
