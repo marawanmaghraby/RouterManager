@@ -456,28 +456,32 @@ struct WLANBasicConfig: Hashable, Equatable, Sendable {
     var maxConnectedDevices: Int
     var isEnabled: Bool
     var isHidden: Bool = false
+    var isolateControl: Bool = false
     var channel: Int = 0
     var transmitPower: Int = 100
     var frequencyBand: String
     var beaconType: String?
+    var wpaMixEncModes: String? = nil
     /// Exact password field key returned by the router (`WpaPreSharedKey`, `PreSharedKey`, etc.)
     var passwordFieldKey: String
     /// Exact max-clients field key returned by the router (`X_AssociateDeviceNum`, `AssociateDeviceNum`, etc.)
     var maxDevicesFieldKey: String
     /// Whether the max-clients key was actually present in the router's JSON response
     var maxDevicesFieldFound: Bool = false
-    /// Exact SSID enable key returned by the router (`WifiSsidEnable`, `WifiEnable`, `Enable`)
+    /// Exact SSID enable key returned by the router (`WifiSsidEnable` for WlanBasic, `Enable` for wlan_ssids)
     var enableFieldKey: String = "WifiSsidEnable"
-    /// Exact hide-SSID key returned by the router (`WifiHideBroadcast`, `HideBroadcast`, etc.)
+    /// Exact hide-SSID key returned by the router (`WifiHideBroadcast` for WlanBasic, `HideBroadcast` for wlan_ssids)
     var hideFieldKey: String = "WifiHideBroadcast"
     /// Exact channel key returned by the router (`Channel`)
     var channelFieldKey: String = "Channel"
     /// Exact transmit power key returned by the router (`TransmitPower`)
     var transmitPowerFieldKey: String = "TransmitPower"
-    /// Full raw JSON dictionary returned by GET `/api/ntwk/WlanBasic` (or discovered endpoint) so untouched fields are preserved on POST
+    /// Full raw JSON dictionary returned by GET so untouched fields are preserved on POST
     var rawFields: [String: JSONValue]
-    /// Discovered router endpoint path that served this config (e.g. `/api/ntwk/WlanBasic`)
+    /// Discovered router endpoint path that served this config (`/api/ntwk/WlanBasic` for SSID 1, `/api/ntwk/wlan_ssids` for SSID 2)
     var endpointPath: String = "/api/ntwk/WlanBasic"
+    /// `true` when this SSID uses the `/api/ntwk/wlan_ssids` schema (Guest / Other SSIDs)
+    var usesMultiSSIDSchema: Bool = false
     /// `true` only when this SSID entry was genuinely returned by the router (not synthesized empty)
     var isLoadedFromRouter: Bool = false
 
@@ -486,27 +490,31 @@ struct WLANBasicConfig: Hashable, Equatable, Sendable {
     }
 
     static func empty(for slot: SSIDSlot) -> WLANBasicConfig {
-        WLANBasicConfig(
+        let isGuest = (slot == .ssid2)
+        return WLANBasicConfig(
             id: slot.wlanConfigurationID,
             ssid: "",
             password: "",
-            isPasswordMasked: false,
+            isPasswordMasked: isGuest,
             maxConnectedDevices: 32,
-            isEnabled: slot == .ssid1,
+            isEnabled: !isGuest,
             isHidden: false,
+            isolateControl: false,
             channel: 0,
             transmitPower: 100,
             frequencyBand: "2.4GHz",
-            beaconType: nil,
+            beaconType: isGuest ? "WPAand11i" : nil,
+            wpaMixEncModes: isGuest ? "TKIPandAESEncryption" : nil,
             passwordFieldKey: "WpaPreSharedKey",
             maxDevicesFieldKey: "X_AssociateDeviceNum",
             maxDevicesFieldFound: false,
-            enableFieldKey: "WifiSsidEnable",
-            hideFieldKey: "WifiHideBroadcast",
+            enableFieldKey: isGuest ? "Enable" : "WifiSsidEnable",
+            hideFieldKey: isGuest ? "HideBroadcast" : "WifiHideBroadcast",
             channelFieldKey: "Channel",
             transmitPowerFieldKey: "TransmitPower",
             rawFields: [:],
-            endpointPath: "/api/ntwk/WlanBasic",
+            endpointPath: isGuest ? "/api/ntwk/wlan_ssids" : "/api/ntwk/WlanBasic",
+            usesMultiSSIDSchema: isGuest,
             isLoadedFromRouter: false
         )
     }

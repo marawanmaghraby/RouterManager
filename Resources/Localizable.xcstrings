@@ -4489,6 +4489,159 @@
           }
         }
       }
+    },
+    "AP Isolation (Isolate Guests)": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AP Isolation (Isolate Guests)"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "عزل الأجهزة المتصلة (AP Isolation)"
+          }
+        }
+      }
+    },
+    "Guest devices cannot access each other": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Guest devices cannot access each other"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "الأجهزة المتصلة بالضيوف لا ترى بعضها البعض"
+          }
+        }
+      }
+    },
+    "Guest devices can communicate locally": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Guest devices can communicate locally"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "يمكن للأجهزة التواصل داخل الشبكة المحلية"
+          }
+        }
+      }
+    },
+    "AP Isolation": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AP Isolation"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "عزل الأجهزة (AP Isolation)"
+          }
+        }
+      }
+    },
+    "Could not load SSID 2 from /api/ntwk/wlan_ssids. Tap Retry or inspect the redacted debug log below.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not load SSID 2 from /api/ntwk/wlan_ssids. Tap Retry or inspect the redacted debug log below."
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "تعذّر تحميل بيانات SSID 2 من /api/ntwk/wlan_ssids. اضغط إعادة المحاولة أو افحص سجل التصحيح أدناه."
+          }
+        }
+      }
+    },
+    "All Wi-Fi passwords, keys, and CSRF tokens are automatically redacted as [REDACTED].": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "All Wi-Fi passwords, keys, and CSRF tokens are automatically redacted as [REDACTED]."
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "يتم إخفاء جميع كلمات المرور والمفاتيح ورموز CSRF تلقائيًا كـ [REDACTED]."
+          }
+        }
+      }
+    },
+    "Password Hidden by Router": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Password Hidden by Router"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "كلمة المرور مخفية من الراوتر"
+          }
+        }
+      }
+    },
+    "The router returned a masked password (********). Enter the Wi-Fi password below to generate a valid scannable QR code.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The router returned a masked password (********). Enter the Wi-Fi password below to generate a valid scannable QR code."
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "أرجع الراوتر كلمة مرور مخفية (********). أدخل كلمة مرور الواي فاي بالأسفل لإنشاء رمز QR صالح للمسح."
+          }
+        }
+      }
+    },
+    "Open / None": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open / None"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "مفتوحة / بدون تشفير"
+          }
+        }
+      }
     }
   }
 }

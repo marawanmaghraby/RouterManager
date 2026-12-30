@@ -7,6 +7,7 @@ struct WiFiSettingsView: View {
     @State private var selectedSlot: SSIDSlot = .ssid1
     @State private var isEnabledInput: Bool = true
     @State private var isHiddenInput: Bool = false
+    @State private var isolateControlInput: Bool = false
     @State private var ssidInput: String = ""
     @State private var passwordInput: String = ""
     @State private var maxDevicesInput: Int = 32
@@ -37,11 +38,19 @@ struct WiFiSettingsView: View {
         ssidInput.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    private var isOpenNetwork: Bool {
+        let lower = (currentConfig.beaconType ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return lower == "none" || lower == "basic"
+    }
+
     private var willUpdatePassword: Bool {
+        if isOpenNetwork {
+            return false
+        }
         if currentConfig.isPasswordMasked {
             return !passwordInput.isEmpty
         }
-        return true
+        return passwordInput != currentConfig.password
     }
 
     /// Only show SSID validation errors after a save attempt or explicit user edit on a loaded config,
@@ -77,6 +86,9 @@ struct WiFiSettingsView: View {
     }
 
     private var passwordValidationError: String? {
+        if isOpenNetwork {
+            return nil
+        }
         if currentConfig.isPasswordMasked && passwordInput.isEmpty {
             return nil
         }
@@ -92,14 +104,19 @@ struct WiFiSettingsView: View {
     private var hasUnsavedChanges: Bool {
         if isEnabledInput != currentConfig.isEnabled { return true }
         if isHiddenInput != currentConfig.isHidden { return true }
+        if selectedSlot == .ssid2 && isolateControlInput != currentConfig.isolateControl { return true }
         if trimmedSSID != currentConfig.ssid { return true }
         if maxDevicesInput != currentConfig.maxConnectedDevices { return true }
-        if channelInput != currentConfig.channel { return true }
-        if transmitPowerInput != currentConfig.transmitPower { return true }
-        if currentConfig.isPasswordMasked {
-            if !passwordInput.isEmpty { return true }
-        } else {
-            if passwordInput != currentConfig.password { return true }
+        if selectedSlot == .ssid1 {
+            if channelInput != currentConfig.channel { return true }
+            if transmitPowerInput != currentConfig.transmitPower { return true }
+        }
+        if !isOpenNetwork {
+            if currentConfig.isPasswordMasked {
+                if !passwordInput.isEmpty { return true }
+            } else {
+                if passwordInput != currentConfig.password { return true }
+            }
         }
         return false
     }
@@ -120,7 +137,7 @@ struct WiFiSettingsView: View {
         case "wpaand11i": return "WPA / WPA2-PSK (Mixed)"
         case "11i": return "WPA2-PSK (AES)"
         case "wpa": return "WPA-PSK"
-        case "basic", "none": return "Open / WEP"
+        case "basic", "none": return "Open / None"
         default: return raw
         }
     }
@@ -143,7 +160,7 @@ struct WiFiSettingsView: View {
                 } footer: {
                     Text("Endpoint: \(currentConfig.endpointPath) • \(currentConfig.id)")
                         .font(.caption2.monospaced())
-                        .environment(\.layoutDirection, .leftToRight)
+                        .ltrTechnical()
                 }
 
                 // SSID 2 Not Returned by Router Warning + Raw Debug Button
@@ -154,7 +171,7 @@ struct WiFiSettingsView: View {
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(.orange)
 
-                            Text("Your Huawei HG630 V2 firmware returned only SSID 1 from its Wi-Fi endpoint. You can inspect the redacted router response below or fill in SSID 2 details and apply.")
+                            Text("Could not load SSID 2 from /api/ntwk/wlan_ssids. Tap Retry or inspect the redacted debug log below.")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                                 .fixedSize(horizontal: false, vertical: true)
@@ -223,7 +240,7 @@ struct WiFiSettingsView: View {
                                 .foregroundStyle(.primary)
                                 .textSelection(.enabled)
                                 .fixedSize(horizontal: false, vertical: true)
-                                .environment(\.layoutDirection, .leftToRight)
+                                .ltrTechnical()
                         }
                         .padding(.vertical, 4)
                     }
@@ -241,7 +258,7 @@ struct WiFiSettingsView: View {
                         .padding(.vertical, 20)
                     }
                 } else {
-                    // Network Status, Broadcast & QR Code Section
+                    // Network Status, Broadcast, AP Isolation & QR Code Section
                     Section {
                         Toggle(isOn: $isEnabledInput) {
                             Label(
@@ -260,6 +277,18 @@ struct WiFiSettingsView: View {
                             }
                         }
                         .tint(.orange)
+
+                        if selectedSlot == .ssid2 {
+                            Toggle(isOn: $isolateControlInput) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("AP Isolation (Isolate Guests)")
+                                    Text(isolateControlInput ? "Guest devices cannot access each other" : "Guest devices can communicate locally")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            .tint(.blue)
+                        }
 
                         Button {
                             focusedField = nil
@@ -295,7 +324,7 @@ struct WiFiSettingsView: View {
                             TextField("Enter Wi-Fi network name", text: $ssidInput)
                                 .textInputAutocapitalization(.never)
                                 .autocorrectionDisabled(true)
-                                .environment(\.layoutDirection, .leftToRight)
+                                .ltrTechnical()
                                 .focused($focusedField, equals: .ssid)
                                 .submitLabel(.next)
                                 .onChange(of: ssidInput) { _ in
@@ -306,7 +335,7 @@ struct WiFiSettingsView: View {
                                 .onSubmit { focusedField = .password }
 
                             if shouldShowSSIDValidationError, let ssidErr = ssidValidationError {
-                                Text(ssidErr)
+                                Text(LocalizedStringKey(ssidErr))
                                     .font(.caption)
                                     .foregroundStyle(.red)
                             }
@@ -317,130 +346,134 @@ struct WiFiSettingsView: View {
                             Text(formattedSecurityMode)
                                 .font(.caption.weight(.medium))
                                 .foregroundStyle(.secondary)
-                                .environment(\.layoutDirection, .leftToRight)
+                                .ltrTechnical()
                         }
 
-                        VStack(alignment: .leading, spacing: 6) {
-                            HStack {
-                                Text("Wi-Fi Password")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                Spacer()
-                                if !passwordInput.isEmpty {
-                                    Text("\(passwordInput.count) chars")
-                                        .font(.caption2.monospacedDigit())
-                                        .foregroundStyle(passwordInput.count < 8 || passwordInput.count > 63 ? .red : .green)
-                                }
-                            }
-
-                            HStack(spacing: 10) {
-                                Group {
-                                    if showPassword {
-                                        TextField(passwordPlaceholder, text: $passwordInput)
-                                            .textInputAutocapitalization(.never)
-                                            .autocorrectionDisabled(true)
-                                    } else {
-                                        SecureField(passwordPlaceholder, text: $passwordInput)
-                                    }
-                                }
-                                .environment(\.layoutDirection, .leftToRight)
-                                .focused($focusedField, equals: .password)
-                                .submitLabel(.done)
-                                .onChange(of: passwordInput) { _ in
-                                    if focusedField == .password {
-                                        hasEditedPassword = true
-                                    }
-                                }
-                                .onSubmit { focusedField = nil }
-
-                                Button {
-                                    showPassword.toggle()
-                                } label: {
-                                    Image(systemName: showPassword ? "eye.slash.fill" : "eye.fill")
+                        if !isOpenNetwork {
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack {
+                                    Text("Wi-Fi Password")
+                                        .font(.caption)
                                         .foregroundStyle(.secondary)
-                                        .padding(4)
+                                    Spacer()
+                                    if !passwordInput.isEmpty {
+                                        Text("\(passwordInput.count) chars")
+                                            .font(.caption2.monospacedDigit())
+                                            .foregroundStyle(passwordInput.count < 8 || passwordInput.count > 63 ? .red : .green)
+                                    }
                                 }
-                                .buttonStyle(.plain)
-                                .accessibilityLabel(showPassword ? "Hide Wi-Fi password" : "Show Wi-Fi password")
-                            }
 
-                            if shouldShowPasswordValidationError, let passErr = passwordValidationError {
-                                Text(passErr)
-                                    .font(.caption)
-                                    .foregroundStyle(.red)
-                            } else if dashboardViewModel.wifiSettingsLoaded && currentConfig.isPasswordMasked && passwordInput.isEmpty {
-                                Text("Router hides the current password. Enter a new password (min 8 chars) to change it, or leave empty to keep the current one.")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
+                                HStack(spacing: 10) {
+                                    Group {
+                                        if showPassword {
+                                            TextField(passwordPlaceholder, text: $passwordInput)
+                                                .textInputAutocapitalization(.never)
+                                                .autocorrectionDisabled(true)
+                                        } else {
+                                            SecureField(passwordPlaceholder, text: $passwordInput)
+                                        }
+                                    }
+                                    .ltrTechnical()
+                                    .focused($focusedField, equals: .password)
+                                    .submitLabel(.done)
+                                    .onChange(of: passwordInput) { _ in
+                                        if focusedField == .password {
+                                            hasEditedPassword = true
+                                        }
+                                    }
+                                    .onSubmit { focusedField = nil }
+
+                                    Button {
+                                        showPassword.toggle()
+                                    } label: {
+                                        Image(systemName: showPassword ? "eye.slash.fill" : "eye.fill")
+                                            .foregroundStyle(.secondary)
+                                            .padding(4)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityLabel(showPassword ? "Hide Wi-Fi password" : "Show Wi-Fi password")
+                                }
+
+                                if shouldShowPasswordValidationError, let passErr = passwordValidationError {
+                                    Text(LocalizedStringKey(passErr))
+                                        .font(.caption)
+                                        .foregroundStyle(.red)
+                                } else if dashboardViewModel.wifiSettingsLoaded && currentConfig.isPasswordMasked && passwordInput.isEmpty {
+                                    Text("Router hides the current password. Enter a new password (min 8 chars) to change it, or leave empty to keep the current one.")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
                             }
+                            .padding(.vertical, 2)
                         }
-                        .padding(.vertical, 2)
                     } header: {
                         Text("Network Name & Security")
                     }
 
-                    // 6. Wi-Fi Channel Switcher (2.4GHz) & Transmit Power
-                    Section {
-                        VStack(alignment: .leading, spacing: 10) {
-                            HStack {
-                                Label("2.4GHz Channel", systemImage: "dot.radiowaves.left.and.right")
-                                    .font(.subheadline.weight(.semibold))
-                                Spacer()
-                                Text(channelInput == 0 ? "Auto" : "Channel \(channelInput)")
-                                    .font(.caption.weight(.bold))
-                                    .foregroundStyle(Color.accentColor)
-                            }
+                    // Radio Channel & Transmit Power (2.4GHz Radio Settings owned by SSID 1 / WlanBasic)
+                    if selectedSlot == .ssid1 {
+                        Section {
+                            VStack(alignment: .leading, spacing: 10) {
+                                HStack {
+                                    Label("2.4GHz Channel", systemImage: "dot.radiowaves.left.and.right")
+                                        .font(.subheadline.weight(.semibold))
+                                    Spacer()
+                                    Text(channelInput == 0 ? "Auto" : "Channel \(channelInput)")
+                                        .font(.caption.weight(.bold))
+                                        .foregroundStyle(Color.accentColor)
+                                }
 
-                            HStack(spacing: 8) {
-                                ForEach(WiFiChannelOption.allCases) { option in
-                                    let selected = channelInput == option.rawValue
-                                    Button {
-                                        channelInput = option.rawValue
-                                        Task {
-                                            if await dashboardViewModel.setWiFiChannel(option.rawValue) {
-                                                syncDraftFromRouter()
+                                HStack(spacing: 8) {
+                                    ForEach(WiFiChannelOption.allCases) { option in
+                                        let selected = channelInput == option.rawValue
+                                        Button {
+                                            channelInput = option.rawValue
+                                            Task {
+                                                if await dashboardViewModel.setWiFiChannel(option.rawValue) {
+                                                    syncDraftFromRouter()
+                                                }
                                             }
+                                        } label: {
+                                            Text(LocalizedStringKey(option.title))
+                                                .font(.subheadline.weight(.semibold))
+                                                .frame(maxWidth: .infinity)
+                                                .padding(.vertical, 8)
+                                                .foregroundStyle(selected ? Color.white : Color.primary)
+                                                .background(
+                                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                                        .fill(selected ? Color.accentColor : Color(.tertiarySystemGroupedBackground))
+                                                )
                                         }
-                                    } label: {
-                                        Text(option.title)
-                                            .font(.subheadline.weight(.semibold))
-                                            .frame(maxWidth: .infinity)
-                                            .padding(.vertical, 8)
-                                            .foregroundStyle(selected ? Color.white : Color.primary)
-                                            .background(
-                                                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                                    .fill(selected ? Color.accentColor : Color(.tertiarySystemGroupedBackground))
-                                            )
+                                        .buttonStyle(.plain)
+                                        .disabled(dashboardViewModel.isSavingWiFiSettings)
                                     }
-                                    .buttonStyle(.plain)
-                                    .disabled(dashboardViewModel.isSavingWiFiSettings)
                                 }
                             }
-                        }
-                        .padding(.vertical, 4)
+                            .padding(.vertical, 4)
 
-                        VStack(alignment: .leading, spacing: 10) {
-                            HStack {
-                                Label("Transmit Power", systemImage: "antenna.radiowaves.left.and.right")
-                                    .font(.subheadline.weight(.semibold))
-                                Spacer()
-                                Text("\(transmitPowerInput)%")
-                                    .font(.caption.weight(.bold).monospacedDigit())
-                                    .foregroundStyle(Color.accentColor)
-                            }
-
-                            Picker("Transmit Power", selection: $transmitPowerInput) {
-                                ForEach(WiFiTransmitPowerOption.allCases) { option in
-                                    Text(option.title).tag(option.rawValue)
+                            VStack(alignment: .leading, spacing: 10) {
+                                HStack {
+                                    Label("Transmit Power", systemImage: "antenna.radiowaves.left.and.right")
+                                        .font(.subheadline.weight(.semibold))
+                                    Spacer()
+                                    Text("\(transmitPowerInput)%")
+                                        .font(.caption.weight(.bold).monospacedDigit())
+                                        .foregroundStyle(Color.accentColor)
                                 }
+
+                                Picker("Transmit Power", selection: $transmitPowerInput) {
+                                    ForEach(WiFiTransmitPowerOption.allCases) { option in
+                                        Text(option.title).tag(option.rawValue)
+                                    }
+                                }
+                                .pickerStyle(.segmented)
                             }
-                            .pickerStyle(.segmented)
+                            .padding(.vertical, 4)
+                        } header: {
+                            Text("Radio Channel & Signal Strength")
+                        } footer: {
+                            Text("Switching 2.4GHz channels (Auto, 1, 6, 11) briefly reconnects Wi-Fi for a few seconds.")
                         }
-                        .padding(.vertical, 4)
-                    } header: {
-                        Text("Radio Channel & Signal Strength")
-                    } footer: {
-                        Text("Switching 2.4GHz channels (Auto, 1, 6, 11) briefly reconnects Wi-Fi for a few seconds.")
                     }
 
                     // Max Connected Devices Section
@@ -524,18 +557,23 @@ struct WiFiSettingsView: View {
                             LabeledContent("Discovered Path") {
                                 Text(currentConfig.endpointPath)
                                     .font(.caption.monospaced())
-                                    .environment(\.layoutDirection, .leftToRight)
+                                    .ltrTechnical()
                             }
                             LabeledContent("Loaded from Router", value: currentConfig.isLoadedFromRouter ? "Yes" : "Fallback Template")
                             LabeledContent("Status", value: currentConfig.isEnabled ? "Enabled" : "Disabled")
                             LabeledContent("Broadcast", value: currentConfig.isHidden ? "Hidden" : "Visible")
+                            if selectedSlot == .ssid2 {
+                                LabeledContent("AP Isolation", value: currentConfig.isolateControl ? "Enabled" : "Disabled")
+                            }
                             LabeledContent("Security", value: formattedSecurityMode)
-                            LabeledContent("Channel", value: currentConfig.channel == 0 ? "Auto" : "\(currentConfig.channel)")
-                            LabeledContent("Transmit Power", value: "\(currentConfig.transmitPower)%")
+                            if selectedSlot == .ssid1 {
+                                LabeledContent("Channel", value: currentConfig.channel == 0 ? "Auto" : "\(currentConfig.channel)")
+                                LabeledContent("Transmit Power", value: "\(currentConfig.transmitPower)%")
+                            }
                             LabeledContent("Max Devices Key") {
                                 Text("\(currentConfig.maxDevicesFieldKey) = \(currentConfig.maxConnectedDevices)")
                                     .font(.caption.monospaced())
-                                    .environment(\.layoutDirection, .leftToRight)
+                                    .ltrTechnical()
                             }
 
                             Button {
@@ -585,11 +623,15 @@ struct WiFiSettingsView: View {
                 }
             }
             .sheet(isPresented: $showQRCodeSheet) {
+                let effectivePassword = passwordInput.isEmpty ? currentConfig.password : passwordInput
+                let effectiveMasked = currentConfig.isPasswordMasked && passwordInput.isEmpty
                 WiFiQRCodeSheet(
                     slot: selectedSlot,
                     ssid: trimmedSSID,
-                    initialPassword: passwordInput.isEmpty ? currentConfig.password : passwordInput,
-                    isHidden: isHiddenInput
+                    initialPassword: effectivePassword,
+                    isHidden: isHiddenInput,
+                    isPasswordMasked: effectiveMasked,
+                    isOpenNetwork: isOpenNetwork
                 )
             }
             .sheet(isPresented: $showRawDebugSheet) {
@@ -630,8 +672,9 @@ struct WiFiSettingsView: View {
                             updatePassword: willUpdatePassword,
                             isEnabled: isEnabledInput,
                             isHidden: isHiddenInput,
-                            channel: channelInput,
-                            transmitPower: transmitPowerInput
+                            isolateControl: selectedSlot == .ssid2 ? isolateControlInput : nil,
+                            channel: selectedSlot == .ssid1 ? channelInput : nil,
+                            transmitPower: selectedSlot == .ssid1 ? transmitPowerInput : nil
                         )
                         if success {
                             hasAttemptedSave = false
@@ -654,12 +697,13 @@ struct WiFiSettingsView: View {
         return [
             "Selected Slot: \(selectedSlot.displayName) (\(currentConfig.id))",
             "Loaded From Router: \(currentConfig.isLoadedFromRouter)",
-            "Primary Endpoint: \(d.wlanBasicEndpoint)",
-            "Slot Endpoint: \(currentConfig.endpointPath)",
-            "SSID 2 Discovery:\n\(d.wlanSSID2DebugRaw.isEmpty ? "N/A" : d.wlanSSID2DebugRaw)",
+            "SSID 1 Endpoint: \(d.wlanBasicEndpoint)",
+            "SSID 2 Endpoint: /api/ntwk/wlan_ssids",
+            "Active Slot Endpoint: \(currentConfig.endpointPath)",
+            "SSID 2 Log (Passwords & CSRF Redacted):\n\(d.wlanSSID2DebugRaw.isEmpty ? "N/A" : d.wlanSSID2DebugRaw)",
             "Probe Log:\n\(d.probeLog.isEmpty ? "N/A" : d.probeLog)",
             "GET (Passwords Redacted):\n\(d.wlanBasicGetRaw.isEmpty ? "N/A" : d.wlanBasicGetRaw)",
-            "Last POST:\n\(d.wlanBasicPostRaw.isEmpty ? "N/A" : d.wlanBasicPostRaw)"
+            "Last POST (Passwords & CSRF Redacted):\n\(d.wlanBasicPostRaw.isEmpty ? "N/A" : d.wlanBasicPostRaw)"
         ].joined(separator: "\n\n")
     }
 
@@ -673,6 +717,7 @@ struct WiFiSettingsView: View {
         let config = dashboardViewModel.basicConfig(for: selectedSlot)
         isEnabledInput = config.isEnabled
         isHiddenInput = config.isHidden
+        isolateControlInput = config.isolateControl
         ssidInput = config.ssid
         passwordInput = config.isPasswordMasked ? "" : config.password
         maxDevicesInput = max(1, config.maxConnectedDevices)
@@ -691,7 +736,7 @@ private struct WiFiRawDebugSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
-                    Text("All Wi-Fi passwords and keys are automatically redacted as [REDACTED].")
+                    Text("All Wi-Fi passwords, keys, and CSRF tokens are automatically redacted as [REDACTED].")
                         .font(.caption)
                         .foregroundStyle(.secondary)
 
@@ -704,7 +749,7 @@ private struct WiFiRawDebugSheet: View {
                             RoundedRectangle(cornerRadius: 12, style: .continuous)
                                 .fill(Color(.secondarySystemGroupedBackground))
                         )
-                        .environment(\.layoutDirection, .leftToRight)
+                        .ltrTechnical()
                 }
                 .padding()
             }

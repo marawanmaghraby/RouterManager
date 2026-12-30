@@ -652,6 +652,7 @@ final class RouterDashboardViewModel: ObservableObject {
         updatePassword: Bool,
         isEnabled: Bool? = nil,
         isHidden: Bool? = nil,
+        isolateControl: Bool? = nil,
         channel: Int? = nil,
         transmitPower: Int? = nil
     ) async -> Bool {
@@ -661,14 +662,17 @@ final class RouterDashboardViewModel: ObservableObject {
             return false
         }
 
-        if updatePassword {
+        var updatedConfig = basicConfig(for: slot)
+        let secLower = (updatedConfig.beaconType ?? "").lowercased()
+        let isOpenSecurity = (secLower == "none" || secLower == "basic")
+
+        if updatePassword && !isOpenSecurity {
             guard password.count >= 8 && password.count <= 63 else {
                 wifiSettingsError = RouterError.invalidWiFiPassword.localizedDescription
                 return false
             }
         }
 
-        var updatedConfig = basicConfig(for: slot)
         let upperLimit = max(32, updatedConfig.maxConnectedDevices)
         updatedConfig.ssid = trimmedSSID
         updatedConfig.maxConnectedDevices = min(max(maxConnectedDevices, 1), upperLimit)
@@ -678,13 +682,16 @@ final class RouterDashboardViewModel: ObservableObject {
         if let hidden = isHidden {
             updatedConfig.isHidden = hidden
         }
+        if let isolate = isolateControl {
+            updatedConfig.isolateControl = isolate
+        }
         if let ch = channel {
             updatedConfig.channel = ch
         }
         if let pwr = transmitPower {
             updatedConfig.transmitPower = pwr
         }
-        if updatePassword {
+        if updatePassword && !password.isEmpty {
             updatedConfig.password = password
             updatedConfig.isPasswordMasked = false
         }
@@ -694,11 +701,10 @@ final class RouterDashboardViewModel: ObservableObject {
         defer { isSavingWiFiSettings = false }
 
         do {
-            try await api.updateWLANBasic(updatedConfig, updatePassword: updatePassword)
+            try await api.updateWLANBasic(updatedConfig, updatePassword: updatePassword && !password.isEmpty)
             wlanBasicConfigs[slot] = updatedConfig
             showBanner("Saved \(slot.displayName) Wi-Fi settings. Wi-Fi may restart briefly.", style: .success)
 
-            try? await Task.sleep(nanoseconds: 500_000_000)
             if let refreshed = try? await api.fetchWLANBasicConfigs() {
                 wlanBasicConfigs = refreshed
             }

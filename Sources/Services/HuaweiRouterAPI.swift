@@ -533,7 +533,7 @@ actor HuaweiRouterAPI {
         }
     }
 
-    // MARK: - WLAN Basic Wi-Fi Settings (Auto-Discovers Exact Huawei Endpoint + Guest SSID 2)
+    // MARK: - WLAN Basic Wi-Fi Settings (SSID 1: /api/ntwk/WlanBasic, SSID 2: /api/ntwk/wlan_ssids)
 
     func fetchWLANBasicConfigs() async throws -> [SSIDSlot: WLANBasicConfig] {
         try await withAutoReauth {
@@ -583,7 +583,7 @@ actor HuaweiRouterAPI {
             }
         }
 
-        guard var configs = foundPrimary?.configs, let primaryPath = foundPrimary?.path else {
+        guard var configs = foundPrimary?.configs else {
             let logSummary = probeLines.joined(separator: "\n")
             diagnostics.probeLog = logSummary
             if discoveredWLANBasicPath != nil {
@@ -592,80 +592,35 @@ actor HuaweiRouterAPI {
             throw RouterError.invalidResponse("Could not locate Wi-Fi settings endpoint on router.\nProbed:\n\(logSummary)")
         }
 
-        // Huawei HG630 V2 often returns ONLY WLANConfiguration.1. from /api/ntwk/WlanBasic.
-        // When SSID 2 wasn't included in the primary response, actively probe multi-SSID / Guest endpoints.
-        if configs[.ssid2]?.isLoadedFromRouter != true {
-            var ssid2DebugLines: [String] = [
-                "Primary endpoint \(primaryPath) returned only SSID 1 (WLANConfiguration.1.).",
-                "Probing secondary endpoints for Guest Wi-Fi (WLANConfiguration.2.)..."
-            ]
-            let foundSSID2 = await probeSSID2FromAdditionalEndpoints(
-                primaryPath: primaryPath,
-                probeLog: &probeLines,
-                debugLines: &ssid2DebugLines
-            )
-            if let ssid2Config = foundSSID2 {
-                configs[.ssid2] = ssid2Config
-                discoveredWLANSSID2Path = ssid2Config.endpointPath
-            } else {
-                // Build a safe editable template seeded from SSID 1 while clearly marking isLoadedFromRouter = false
-                if let ssid1 = configs[.ssid1], !ssid1.rawFields.isEmpty {
-                    var template = ssid1.rawFields
-                    template["ID"] = .string(SSIDSlot.ssid2.wlanConfigurationID)
-                    template["SSIDIndex"] = .int(2)
-                    template["WifiSsidEnable"] = .bool(false)
-                    template["WifiHideBroadcast"] = .bool(false)
-                    let hintName = lastKnownFilterSSID2Name ?? ""
-                    if !hintName.isEmpty {
-                        let ssidKey = template.firstValue(forCaseInsensitiveKeys: ["WifiSsid", "SSID", "SsidName"])?.key ?? "WifiSsid"
-                        template[ssidKey] = .string(hintName)
-                        ssid2DebugLines.append("Note: Found SSID 2 name hint \"\(hintName)\" from /api/ntwk/wlanfilterone, but full SSID 2 WlanBasic object was not returned by probed endpoints.")
-                    } else {
-                        ssid2DebugLines.append("No probed endpoint returned a WLANConfiguration.2 object.")
-                    }
-                    configs[.ssid2] = WLANBasicConfig(
-                        id: SSIDSlot.ssid2.wlanConfigurationID,
-                        ssid: hintName,
-                        password: "",
-                        isPasswordMasked: true,
-                        maxConnectedDevices: ssid1.maxConnectedDevices,
-                        isEnabled: false,
-                        isHidden: false,
-                        channel: ssid1.channel,
-                        transmitPower: ssid1.transmitPower,
-                        frequencyBand: ssid1.frequencyBand,
-                        beaconType: ssid1.beaconType,
-                        passwordFieldKey: ssid1.passwordFieldKey,
-                        maxDevicesFieldKey: ssid1.maxDevicesFieldKey,
-                        maxDevicesFieldFound: ssid1.maxDevicesFieldFound,
-                        enableFieldKey: ssid1.enableFieldKey,
-                        hideFieldKey: ssid1.hideFieldKey,
-                        channelFieldKey: ssid1.channelFieldKey,
-                        transmitPowerFieldKey: ssid1.transmitPowerFieldKey,
-                        rawFields: template,
-                        endpointPath: primaryPath,
-                        isLoadedFromRouter: false
-                    )
-                }
+        // Guest Wi-Fi (SSID 2) uses the dedicated Huawei HG630 V2 Other SSID endpoint:
+        // GET /api/ntwk/wlan_ssids?showpass=true (fallback: showpass=false)
+        var ssid2DebugLines: [String] = []
+        if let guestConfig = try await fetchGuestSSID2Config(probeLog: &probeLines, debugLines: &ssid2DebugLines) {
+            configs[.ssid2] = guestConfig
+            discoveredWLANSSID2Path = "/api/ntwk/wlan_ssids"
+        } else if configs[.ssid2]?.isLoadedFromRouter != true {
+            var fallback = WLANBasicConfig.empty(for: .ssid2)
+            if let hintName = lastKnownFilterSSID2Name, !hintName.isEmpty {
+                fallback.ssid = hintName
             }
-            diagnostics.wlanSSID2DebugRaw = ssid2DebugLines.joined(separator: "\n")
-        } else {
-            diagnostics.wlanSSID2DebugRaw = "SSID 2 loaded directly from \(primaryPath) (\(configs[.ssid2]?.id ?? ""))."
+            configs[.ssid2] = fallback
+            ssid2DebugLines.append("GET /api/ntwk/wlan_ssids did not return a valid SSID 2 object.")
         }
 
+        diagnostics.wlanSSID2DebugRaw = ssid2DebugLines.joined(separator: "\n")
         diagnostics.probeLog = probeLines.joined(separator: "\n")
         return configs
     }
 
     func updateWLANBasic(_ config: WLANBasicConfig, updatePassword: Bool) async throws {
         try await withAutoReauth {
-            let targetPath: String
-            if config.ssidSlot == .ssid2, config.isLoadedFromRouter, !config.endpointPath.isEmpty {
-                targetPath = config.endpointPath
+            if config.ssidSlot == .ssid2 || config.usesMultiSSIDSchema {
+                try await postGuestSSID2(config, updatePassword: updatePassword, allowCSRFRetry: true)
+                await waitForWLANEffectIfSupported()
             } else {
-                targetPath = discoveredWLANBasicPath ?? config.endpointPath
+                let targetPath = discoveredWLANBasicPath ?? config.endpointPath
+                try await postWLANBasic(config, path: targetPath, updatePassword: updatePassword, allowCSRFRetry: true)
             }
-            try await postWLANBasic(config, path: targetPath, updatePassword: updatePassword, allowCSRFRetry: true)
         }
     }
 
@@ -908,65 +863,34 @@ actor HuaweiRouterAPI {
         return nil
     }
 
-    /// Probes Huawei HG630 V2 multi-SSID / Guest Wi-Fi endpoints when `/api/ntwk/WlanBasic` returns only SSID 1.
-    private func probeSSID2FromAdditionalEndpoints(
-        primaryPath: String,
+    /// Fetches Guest Wi-Fi (SSID 2) directly from the exact Huawei HG630 V2 Other SSID endpoint:
+    /// 1) Tries `GET /api/ntwk/wlan_ssids?showpass=true` first (to read real passphrase for UI & QR code).
+    /// 2) Falls back to `GET /api/ntwk/wlan_ssids?showpass=false` if `showpass=true` fails or returns invalid data.
+    private func fetchGuestSSID2Config(
         probeLog: inout [String],
         debugLines: inout [String]
-    ) async -> WLANBasicConfig? {
-        var candidates: [String] = []
-        if let cached = discoveredWLANSSID2Path, cached != primaryPath {
-            candidates.append(cached)
-        }
-        let standardSSID2Candidates = [
-            "/api/ntwk/WlanMulti",
-            "/api/ntwk/WlanMultiSsid",
-            "/api/ntwk/WlanGuest",
-            "/api/ntwk/WlanSsid",
-            "/api/ntwk/WlanBasic2",
-            "/api/ntwk/WlanBasicAll",
-            "/api/ntwk/WlanSettings",
-            "/api/ntwk/WlanConfig",
-            "/api/ntwk/WlanAdvance",
-            "/api/ntwk/wlanmulti",
-            "/api/ntwk/wlanguest",
-            "/api/ntwk/wlanbasic2",
-            "/api/ntwk/wlan_guest",
-            "/api/ntwk/wlan_multi",
-            "\(primaryPath)?SSIDIndex=2",
-            "\(primaryPath)?id=2",
-            "\(primaryPath)?inst=2"
-        ]
-        for path in standardSSID2Candidates where path != primaryPath && !candidates.contains(path) {
-            candidates.append(path)
-        }
-
-        let discoveredFromJS = await discoverWLANPathsFromRouterUI()
-        for path in discoveredFromJS where path != primaryPath && !candidates.contains(path) {
-            candidates.append(path)
-        }
-
-        let wlanKeys = [
-            "SSID", "WifiSsid", "SsidName", "PreSharedKey", "KeyPassphrase",
-            "WpaPreSharedKey", "MaxAssociateNum", "AssociateDeviceNum", "X_AssociateDeviceNum",
-            "WifiSsidEnable", "WifiHideBroadcast"
+    ) async throws -> WLANBasicConfig? {
+        let paths = [
+            "/api/ntwk/wlan_ssids?showpass=true",
+            "/api/ntwk/wlan_ssids?showpass=false"
         ]
 
-        for path in candidates {
-            guard let (data, httpResponse) = try? await performGET(
+        var bestValidFallback: (config: WLANBasicConfig, redacted: String, path: String, statusCode: Int)? = nil
+
+        for (index, path) in paths.enumerated() {
+            let (data, httpResponse) = try await performGET(
                 path: path,
                 isXHR: true,
                 refererPath: "/html/advance.html"
-            ) else {
-                continue
+            )
+
+            if httpResponse.statusCode == 401 || httpResponse.statusCode == 403 {
+                throw RouterError.sessionExpired
             }
 
-            if httpResponse.statusCode == 404 {
-                probeLog.append("[SSID2] \(path) → HTTP 404")
-                continue
-            }
-            if httpResponse.statusCode == 401 || httpResponse.statusCode == 403 {
-                debugLines.append("[SSID2] \(path) → HTTP \(httpResponse.statusCode) (auth required)")
+            if httpResponse.statusCode >= 400 {
+                probeLog.append("[SSID2] \(path) → HTTP \(httpResponse.statusCode)")
+                debugLines.append("GET \(path) → HTTP \(httpResponse.statusCode)")
                 continue
             }
 
@@ -974,57 +898,130 @@ actor HuaweiRouterAPI {
             let rawText = String(data: cleanData, encoding: .utf8) ?? ""
             let lowerText = rawText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
 
-            var rawObjects: [[String: JSONValue]] = []
             if lowerText.hasPrefix("<!doctype html") || lowerText.hasPrefix("<html") {
-                rawObjects = extractEmbeddedJSONObjects(from: rawText)
-            } else if httpResponse.statusCode < 400 {
-                if let decoded = try? decodeJSONObjectArray(
-                    from: cleanData,
-                    rawText: rawText,
-                    statusCode: httpResponse.statusCode,
-                    endpointLabel: path
-                ) {
-                    rawObjects = decoded
-                } else {
-                    rawObjects = extractEmbeddedJSONObjects(from: rawText)
-                }
-            }
-
-            guard !rawObjects.isEmpty else {
-                probeLog.append("[SSID2] \(path) → HTTP \(httpResponse.statusCode) (empty)")
+                probeLog.append("[SSID2] \(path) → HTTP \(httpResponse.statusCode) (HTML)")
+                debugLines.append("GET \(path) → HTTP \(httpResponse.statusCode) (HTML redirect)")
                 continue
             }
 
-            let isDedicatedGuestEndpoint = path.lowercased().contains("guest")
-                || path.lowercased().contains("ssidindex=2")
-                || path.lowercased().contains("id=2")
-                || path.lowercased().contains("inst=2")
-                || path.lowercased().contains("basic2")
-
-            let parsedMap = parseWLANBasicObjects(
-                rawObjects,
-                endpointPath: path,
-                preferSSID2ForSingleObject: isDedicatedGuestEndpoint
-            )
-
-            if let ssid2 = parsedMap[.ssid2], ssid2.isLoadedFromRouter {
-                let redacted = formatRedactedPrettyJSON(rawObjects)
-                probeLog.append("[SSID2] \(path) → HTTP \(httpResponse.statusCode) ✓ (matched \(ssid2.id))")
-                debugLines.append("Matched SSID 2 from GET \(path) (HTTP \(httpResponse.statusCode)):")
-                debugLines.append(redacted)
-                diagnostics.wlanBasicGetRaw += "\n\n--- Guest SSID 2 (\(path)) ---\n\(redacted)"
-                return ssid2
-            } else if rawObjects.contains(where: { $0.firstValue(forCaseInsensitiveKeys: wlanKeys) != nil }) {
-                let redacted = formatRedactedPrettyJSON(rawObjects)
-                probeLog.append("[SSID2] \(path) → HTTP \(httpResponse.statusCode) (returned \(rawObjects.count) object(s), no WLANConfiguration.2)")
-                debugLines.append("GET \(path) (HTTP \(httpResponse.statusCode)) returned WLAN data without WLANConfiguration.2:")
-                debugLines.append(String(redacted.prefix(1200)))
-            } else {
-                probeLog.append("[SSID2] \(path) → HTTP \(httpResponse.statusCode) (non-WLAN)")
+            guard let rawObjects = try? decodeJSONObjectArray(
+                from: cleanData,
+                rawText: rawText,
+                statusCode: httpResponse.statusCode,
+                endpointLabel: path
+            ), !rawObjects.isEmpty else {
+                probeLog.append("[SSID2] \(path) → HTTP \(httpResponse.statusCode) (empty/invalid JSON)")
+                debugLines.append("GET \(path) → HTTP \(httpResponse.statusCode) (empty or invalid JSON)")
+                continue
             }
+
+            guard let selectedRaw = selectSSID2Object(from: rawObjects) else {
+                probeLog.append("[SSID2] \(path) → HTTP \(httpResponse.statusCode) (no SSID 2 entry)")
+                continue
+            }
+
+            let parsed = parseMultiSSID2Object(selectedRaw, endpointPath: "/api/ntwk/wlan_ssids")
+            let redactedJSON = formatRedactedPrettyJSON(rawObjects)
+
+            // If showpass=true succeeded with a real unmasked passphrase, use it immediately!
+            // If showpass=true succeeded with a masked password (e.g. "********") or Open security,
+            // keep it as valid result (no need to discard valid config, only fall back if showpass=true failed or had empty passphrase on WPA).
+            let secLower = (parsed.beaconType ?? "").lowercased()
+            let expectsPassphrase = !secLower.isEmpty && secLower != "none" && secLower != "basic"
+            if index == 0 && expectsPassphrase && parsed.isPasswordMasked {
+                bestValidFallback = (parsed, redactedJSON, path, httpResponse.statusCode)
+                probeLog.append("[SSID2] \(path) → HTTP \(httpResponse.statusCode) (password masked, checking showpass=false fallback)")
+                debugLines.append("GET \(path) (HTTP \(httpResponse.statusCode)) returned masked passphrase.")
+                continue
+            }
+
+            probeLog.append("[SSID2] \(path) → HTTP \(httpResponse.statusCode) ✓ (\(parsed.id))")
+            debugLines.append("GET \(path) (HTTP \(httpResponse.statusCode)):\n\(redactedJSON)")
+            diagnostics.wlanBasicGetRaw += "\n\n--- Guest SSID 2 (/api/ntwk/wlan_ssids) ---\n\(redactedJSON)"
+            return parsed
+        }
+
+        if let fallback = bestValidFallback {
+            probeLog.append("[SSID2] \(fallback.path) → HTTP \(fallback.statusCode) ✓ (using masked config)")
+            debugLines.append("Using GET \(fallback.path) (HTTP \(fallback.statusCode), passphrase masked):\n\(fallback.redacted)")
+            diagnostics.wlanBasicGetRaw += "\n\n--- Guest SSID 2 (/api/ntwk/wlan_ssids) ---\n\(fallback.redacted)"
+            return fallback.config
         }
 
         return nil
+    }
+
+    /// Selects the SSID 2 object from `/api/ntwk/wlan_ssids` matching `WLANConfiguration.2` or `Name == "SSID2"`,
+    /// falling back to the first returned object if the endpoint only returns secondary SSIDs.
+    private func selectSSID2Object(from rawObjects: [[String: JSONValue]]) -> [String: JSONValue]? {
+        if let byID = rawObjects.first(where: { obj in
+            guard let id = obj.firstValue(forCaseInsensitiveKeys: ["ID", "id"])?.value.stringValue else { return false }
+            let trimmed = id.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            return trimmed.contains("wlanconfiguration.2")
+        }) {
+            return byID
+        }
+
+        if let byName = rawObjects.first(where: { obj in
+            guard let name = obj.firstValue(forCaseInsensitiveKeys: ["Name"])?.value.stringValue else { return false }
+            return name.trimmingCharacters(in: .whitespacesAndNewlines).caseInsensitiveCompare("SSID2") == .orderedSame
+        }) {
+            return byName
+        }
+
+        return rawObjects.first
+    }
+
+    /// Parses a Huawei HG630 V2 `/api/ntwk/wlan_ssids` JSON object using its exact live schema.
+    private func parseMultiSSID2Object(
+        _ raw: [String: JSONValue],
+        endpointPath: String
+    ) -> WLANBasicConfig {
+        let rawID = raw.firstValue(forCaseInsensitiveKeys: ["ID", "id"])?.value.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedID = (rawID?.isEmpty == false ? rawID : nil) ?? SSIDSlot.ssid2.wlanConfigurationID
+
+        let ssid = raw.firstValue(forCaseInsensitiveKeys: ["Ssid", "SSID"])?.value.stringValue ?? ""
+        let isEnabled = raw.firstValue(forCaseInsensitiveKeys: ["Enable"])?.value.boolValue ?? false
+        let isHidden = raw.firstValue(forCaseInsensitiveKeys: ["HideBroadcast"])?.value.boolValue ?? false
+        let isolateControl = raw.firstValue(forCaseInsensitiveKeys: ["IsolateControl"])?.value.boolValue ?? false
+
+        let maxClientsMatch = raw.firstValue(forCaseInsensitiveKeys: ["X_AssociateDeviceNum"])
+        let maxClients = max(1, maxClientsMatch?.value.intValue ?? 32)
+        let maxClientsFound = (maxClientsMatch?.value.intValue != nil)
+
+        let frequency = raw.firstValue(forCaseInsensitiveKeys: ["Frequency"])?.value.stringValue ?? "2.4GHz"
+        let secMode = raw.firstValue(forCaseInsensitiveKeys: ["SecMode"])?.value.stringValue ?? "WPAand11i"
+        let wpaMixEncModes = raw.firstValue(forCaseInsensitiveKeys: ["WpaMixEncModes"])?.value.stringValue
+
+        let rawPassword = extractPasswordString(from: raw.firstValue(forCaseInsensitiveKeys: ["WpaPreSharedKey"])?.value)
+        let masked = rawPassword.isEmpty || rawPassword == "********" || rawPassword.allSatisfy { $0 == "*" }
+
+        return WLANBasicConfig(
+            id: resolvedID,
+            ssid: ssid,
+            password: masked ? "" : rawPassword,
+            isPasswordMasked: masked,
+            maxConnectedDevices: maxClients,
+            isEnabled: isEnabled,
+            isHidden: isHidden,
+            isolateControl: isolateControl,
+            channel: 0,
+            transmitPower: 100,
+            frequencyBand: frequency.isEmpty ? "2.4GHz" : frequency,
+            beaconType: secMode,
+            wpaMixEncModes: wpaMixEncModes,
+            passwordFieldKey: "WpaPreSharedKey",
+            maxDevicesFieldKey: "X_AssociateDeviceNum",
+            maxDevicesFieldFound: maxClientsFound,
+            enableFieldKey: "Enable",
+            hideFieldKey: "HideBroadcast",
+            channelFieldKey: "Channel",
+            transmitPowerFieldKey: "TransmitPower",
+            rawFields: raw,
+            endpointPath: endpointPath,
+            usesMultiSSIDSchema: true,
+            isLoadedFromRouter: true
+        )
     }
 
     /// Extracts JSON object arrays embedded inside Huawei HTML/JS pages (e.g. `var WlanBasic = [...]`).
@@ -1292,6 +1289,7 @@ actor HuaweiRouterAPI {
                 || lower.contains("wpakey")
                 || lower.contains("authkey")
                 || lower.contains("wepkey")
+                || lower.contains("csrf")
                 || lower == "key1" || lower == "key2" || lower == "key3" || lower == "key4"
 
             if isSecret {
@@ -1310,6 +1308,28 @@ actor HuaweiRouterAPI {
             }
         }
         return copy
+    }
+
+    private func redactRawResponseText(_ rawText: String) -> String {
+        if let data = rawText.data(using: .utf8),
+           let obj = try? JSONDecoder().decode([String: JSONValue].self, from: data) {
+            return formatRedactedPrettyJSON([obj])
+        }
+        // Fallback regex redaction for CSRF tokens and passphrases in plain text
+        var safe = rawText
+        let patterns = [
+            #"("csrf_param"\s*:\s*")[^"]*(")"#,
+            #"("csrf_token"\s*:\s*")[^"]*(")"#,
+            #"("WpaPreSharedKey"\s*:\s*")[^"]*(")"#,
+            #"("PreSharedKey"\s*:\s*")[^"]*(")"#
+        ]
+        for pattern in patterns {
+            if let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) {
+                let range = NSRange(safe.startIndex..<safe.endIndex, in: safe)
+                safe = regex.stringByReplacingMatches(in: safe, options: [], range: range, withTemplate: "$1[REDACTED]$2")
+            }
+        }
+        return String(safe.prefix(1500))
     }
 
     private func extractPasswordString(from value: JSONValue?) -> String {
@@ -1499,7 +1519,7 @@ actor HuaweiRouterAPI {
 
         let cleanData = HuaweiJSONSanitizer.sanitize(data)
         let rawText = String(data: cleanData, encoding: .utf8) ?? "<binary \(cleanData.count) bytes>"
-        diagnostics.wlanBasicPostRaw = "POST \(path) (HTTP \(httpResponse.statusCode))\nSent SSID=\(config.ssid), enabled=\(config.isEnabled), hidden=\(config.isHidden), ch=\(config.channel), power=\(config.transmitPower)%, \(config.maxDevicesFieldKey)=\(config.maxConnectedDevices), updatePassword=\(updatePassword)\nResponse: \(String(rawText.prefix(1500)))"
+        diagnostics.wlanBasicPostRaw = "POST \(path) (HTTP \(httpResponse.statusCode))\nSent SSID=\(config.ssid), enabled=\(config.isEnabled), hidden=\(config.isHidden), ch=\(config.channel), power=\(config.transmitPower)%, \(config.maxDevicesFieldKey)=\(config.maxConnectedDevices), updatePassword=\(updatePassword)\nResponse: \(redactRawResponseText(rawText))"
 
         if httpResponse.statusCode >= 400 {
             throw RouterError.serverError("POST \(path) failed — HTTP \(httpResponse.statusCode): \(rawText)")
@@ -1524,6 +1544,149 @@ actor HuaweiRouterAPI {
             try validateGenericAPIResponse(decoded, rawBody: rawText, statusCode: httpResponse.statusCode)
         } else {
             try validatePlainTextErrorIfPresent(rawText, statusCode: httpResponse.statusCode)
+        }
+    }
+
+    /// Saves Guest Wi-Fi (SSID 2) via `POST /api/ntwk/wlan_ssids?showpass=false` using the exact HG630 V2 Other SSID schema.
+    /// Preserves all untouched raw fields from GET and keeps `"********"` when the password is masked and unchanged.
+    private func postGuestSSID2(
+        _ config: WLANBasicConfig,
+        updatePassword: Bool,
+        allowCSRFRetry: Bool
+    ) async throws {
+        let csrf = try await fetchAdvancePageCSRF()
+        currentCSRF = csrf
+
+        let postPath = "/api/ntwk/wlan_ssids?showpass=false"
+
+        // Preserve all raw fields returned by GET /api/ntwk/wlan_ssids
+        var dataPayload = config.rawFields
+
+        // Ensure required schema keys exist with safe defaults if GET returned partial/empty fields
+        let resolvedID = config.id.isEmpty ? SSIDSlot.ssid2.wlanConfigurationID : config.id
+        dataPayload["ID"] = .string(resolvedID)
+        if dataPayload["Name"] == nil {
+            dataPayload["Name"] = .string("SSID2")
+        }
+        if dataPayload["Frequency"] == nil {
+            dataPayload["Frequency"] = .string(config.frequencyBand.isEmpty ? "2.4GHz" : config.frequencyBand)
+        }
+        if dataPayload["SecMode"] == nil {
+            dataPayload["SecMode"] = .string(config.beaconType ?? "WPAand11i")
+        }
+        if dataPayload["BasicAuthMode"] == nil {
+            dataPayload["BasicAuthMode"] = .string("None")
+        }
+        if dataPayload["WepEncLevel"] == nil {
+            dataPayload["WepEncLevel"] = .string("104-bit")
+        }
+        if dataPayload["WepKeyIndex"] == nil {
+            dataPayload["WepKeyIndex"] = .int(1)
+        }
+        if dataPayload["WpaEncModes"] == nil {
+            dataPayload["WpaEncModes"] = .string("TKIPEncryption")
+        }
+        if dataPayload["WpaIEEEEncModes"] == nil {
+            dataPayload["WpaIEEEEncModes"] = .string("AESEncryption")
+        }
+        if dataPayload["WpaMixEncModes"] == nil {
+            dataPayload["WpaMixEncModes"] = .string(config.wpaMixEncModes ?? "TKIPandAESEncryption")
+        }
+
+        // Override ONLY the exact user-editable /api/ntwk/wlan_ssids fields
+        dataPayload["Enable"] = .bool(config.isEnabled)
+        dataPayload["Ssid"] = .string(config.ssid)
+        dataPayload["HideBroadcast"] = .bool(config.isHidden)
+        dataPayload["IsolateControl"] = .bool(config.isolateControl)
+        dataPayload["X_AssociateDeviceNum"] = .int(config.maxConnectedDevices)
+        if let secMode = config.beaconType, !secMode.isEmpty {
+            dataPayload["SecMode"] = .string(secMode)
+        }
+        if let mixModes = config.wpaMixEncModes, !mixModes.isEmpty {
+            dataPayload["WpaMixEncModes"] = .string(mixModes)
+        }
+
+        // Safe masked password handling:
+        // - If user entered a new password (updatePassword == true) -> send the new password
+        // - If password was unmasked from showpass=true and non-empty -> preserve it
+        // - If password was masked ("********") and user didn't change it -> keep "********" so router keeps existing password
+        if updatePassword && !config.password.isEmpty {
+            dataPayload["WpaPreSharedKey"] = .string(config.password)
+        } else if !config.isPasswordMasked && !config.password.isEmpty {
+            dataPayload["WpaPreSharedKey"] = .string(config.password)
+        } else {
+            dataPayload["WpaPreSharedKey"] = .string("********")
+        }
+
+        dataPayload["isActiveItem"] = .bool(true)
+
+        let payload = HuaweiDynamicPostRequest(
+            csrf: HuaweiCSRFPayload(csrf),
+            data: dataPayload
+        )
+
+        let (data, httpResponse) = try await performPOST(
+            path: postPath,
+            body: payload,
+            refererPath: "/html/advance.html"
+        )
+
+        if httpResponse.statusCode == 404 {
+            throw RouterError.sessionExpired
+        }
+        try ensureAuthenticatedResponse(data: data, response: httpResponse)
+
+        let cleanData = HuaweiJSONSanitizer.sanitize(data)
+        let rawText = String(data: cleanData, encoding: .utf8) ?? "<binary \(cleanData.count) bytes>"
+        let redactedSent = formatRedactedPrettyJSON([dataPayload])
+        diagnostics.wlanBasicPostRaw = "POST \(postPath) (HTTP \(httpResponse.statusCode))\nSent (Passwords Redacted):\n\(redactedSent)\nResponse (CSRF Redacted):\n\(redactRawResponseText(rawText))"
+
+        if httpResponse.statusCode >= 400 {
+            throw RouterError.serverError("POST \(postPath) failed — HTTP \(httpResponse.statusCode): \(rawText)")
+        }
+
+        if cleanData.isEmpty {
+            return
+        }
+
+        if let decoded = try? JSONDecoder().decode(HuaweiGenericResponseDTO.self, from: cleanData) {
+            if let param = decoded.csrf_param, let token = decoded.csrf_token, !param.isEmpty, !token.isEmpty {
+                currentCSRF = CSRFTokens(param: param, token: token)
+            }
+
+            if allowCSRFRetry,
+               let category = decoded.errorCategory?.lowercased(),
+               category.contains("csrf") {
+                try await postGuestSSID2(config, updatePassword: updatePassword, allowCSRFRetry: false)
+                return
+            }
+
+            try validateGenericAPIResponse(decoded, rawBody: rawText, statusCode: httpResponse.statusCode)
+        } else {
+            try validatePlainTextErrorIfPresent(rawText, statusCode: httpResponse.statusCode)
+        }
+    }
+
+    /// Quietly checks `/api/ntwk/wlaneffect` (when supported by HG630 V2) after saving Guest Wi-Fi
+    /// so subsequent GET refreshes reflect the newly applied router configuration.
+    private func waitForWLANEffectIfSupported() async {
+        try? await Task.sleep(nanoseconds: 600_000_000)
+        for _ in 0..<2 {
+            guard let (data, response) = try? await performGET(
+                path: "/api/ntwk/wlaneffect",
+                isXHR: true,
+                refererPath: "/html/advance.html"
+            ), response.statusCode == 200 else {
+                return
+            }
+            let clean = HuaweiJSONSanitizer.sanitize(data)
+            let text = (String(data: clean, encoding: .utf8) ?? "").lowercased()
+            // If router reports applying/busy, wait briefly once more; otherwise done!
+            if text.contains("false") || text.contains("\"effect\":0") || text.contains("\"status\":0") {
+                try? await Task.sleep(nanoseconds: 800_000_000)
+            } else {
+                return
+            }
         }
     }
 

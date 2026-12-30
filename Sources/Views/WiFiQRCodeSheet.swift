@@ -8,12 +8,23 @@ struct WiFiQRCodeSheet: View {
     let ssid: String
     let initialPassword: String
     let isHidden: Bool
+    var isPasswordMasked: Bool = false
+    var isOpenNetwork: Bool = false
 
     @State private var qrPasswordInput: String = ""
     @State private var showPassword: Bool = false
 
+    private var isPlaceholderOrMaskedPassword: Bool {
+        let trimmed = qrPasswordInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            return isPasswordMasked && !isOpenNetwork
+        }
+        return trimmed == "********" || trimmed.allSatisfy { $0 == "*" }
+    }
+
     private var qrImage: UIImage? {
         guard !ssid.isEmpty else { return nil }
+        guard !isPlaceholderOrMaskedPassword else { return nil }
         return WiFiQRCodeGenerator.generateImage(
             ssid: ssid,
             password: qrPasswordInput,
@@ -49,6 +60,12 @@ struct WiFiQRCodeSheet: View {
                                     .fill(Color.white)
                                     .shadow(color: Color.black.opacity(0.12), radius: 12, x: 0, y: 6)
                             )
+                    } else if isPlaceholderOrMaskedPassword {
+                        EmptyStateView(
+                            systemImage: "lock.shield",
+                            title: "Password Hidden by Router",
+                            message: "The router returned a masked password (********). Enter the Wi-Fi password below to generate a valid scannable QR code."
+                        )
                     } else {
                         EmptyStateView(
                             systemImage: "qrcode",
@@ -106,7 +123,11 @@ struct WiFiQRCodeSheet: View {
                 }
             }
             .onAppear {
-                qrPasswordInput = initialPassword
+                if !isPasswordMasked && !initialPassword.allSatisfy({ $0 == "*" }) {
+                    qrPasswordInput = initialPassword
+                } else {
+                    qrPasswordInput = ""
+                }
             }
         }
     }
