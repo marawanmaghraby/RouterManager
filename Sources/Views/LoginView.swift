@@ -5,6 +5,7 @@ struct LoginView: View {
     @EnvironmentObject private var authViewModel: AuthViewModel
     @State private var showPassword: Bool = false
     @State private var showingWoLSheet: Bool = false
+    @State private var showingSettingsSheet: Bool = false
     @FocusState private var focusedField: Field?
 
     private enum Field {
@@ -17,8 +18,26 @@ struct LoginView: View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 24) {
+                    HStack {
+                        Spacer()
+                        Button {
+                            showingSettingsSheet = true
+                        } label: {
+                            Label("Settings", systemImage: "gearshape.fill")
+                                .font(.subheadline.weight(.medium))
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 6)
+                                .background(
+                                    Capsule()
+                                        .fill(Color(.secondarySystemGroupedBackground))
+                                )
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(.primary)
+                    }
+                    .padding(.top, 8)
+
                     headerSection
-                        .padding(.top, 28)
 
                     if let error = authViewModel.errorMessage {
                         messageCard(text: error, systemImage: "exclamationmark.triangle.fill", tint: .red)
@@ -67,6 +86,9 @@ struct LoginView: View {
             .navigationBarHidden(true)
             .sheet(isPresented: $showingWoLSheet) {
                 WakeOnLANView(allowRouterImport: false, isPresentedAsSheet: true)
+            }
+            .sheet(isPresented: $showingSettingsSheet) {
+                AppSettingsSheet()
             }
         }
     }
@@ -119,6 +141,7 @@ struct LoginView: View {
                         .keyboardType(.numbersAndPunctuation)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled(true)
+                        .ltrTechnical()
                         .focused($focusedField, equals: .routerIP)
                         .submitLabel(.next)
                         .onSubmit { focusedField = .username }
@@ -144,6 +167,7 @@ struct LoginView: View {
                         .textContentType(.username)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled(true)
+                        .ltrTechnical()
                         .focused($focusedField, equals: .username)
                         .submitLabel(.next)
                         .onSubmit { focusedField = .password }
@@ -174,6 +198,7 @@ struct LoginView: View {
                             SecureField("Router password", text: $authViewModel.password)
                         }
                     }
+                    .ltrTechnical()
                     .textContentType(.password)
                     .focused($focusedField, equals: .password)
                     .submitLabel(.go)

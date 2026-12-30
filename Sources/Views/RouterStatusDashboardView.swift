@@ -14,6 +14,7 @@ struct RouterStatusDashboardView: View {
     @State private var quotaInputText: String = ""
     @State private var showVDSLDiagnostics: Bool = false
     @State private var copiedDiagnostics: Bool = false
+    @State private var showingSettingsSheet: Bool = false
 
     private var currentPower: Int {
         dashboardViewModel.basicConfig(for: .ssid1).transmitPower
@@ -201,16 +202,19 @@ struct RouterStatusDashboardView: View {
                         LabeledContent("VDSL Endpoint") {
                             Text(dashboardViewModel.diagnostics.vdslEndpoint)
                                 .font(.caption.monospaced())
+                                .ltrTechnical()
                         }
                         if !dashboardViewModel.diagnostics.vdslGetRaw.isEmpty {
                             Text(dashboardViewModel.diagnostics.vdslGetRaw)
                                 .font(.caption2.monospaced())
                                 .textSelection(.enabled)
+                                .ltrTechnical()
                         }
                         if !dashboardViewModel.diagnostics.maintenanceRaw.isEmpty {
                             Text(dashboardViewModel.diagnostics.maintenanceRaw)
                                 .font(.caption2.monospaced())
                                 .textSelection(.enabled)
+                                .ltrTechnical()
                         }
                         Button {
                             let d = dashboardViewModel.diagnostics
@@ -235,6 +239,15 @@ struct RouterStatusDashboardView: View {
             }
             .navigationTitle("Router Status")
             .toolbar {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    Button {
+                        showingSettingsSheet = true
+                    } label: {
+                        Image(systemName: "gearshape.fill")
+                    }
+                    .accessibilityLabel("Settings")
+                }
+
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button {
                         Task {
@@ -283,6 +296,9 @@ struct RouterStatusDashboardView: View {
             }
             .sheet(isPresented: $showQuotaSheet) {
                 quotaEditorSheet
+            }
+            .sheet(isPresented: $showingSettingsSheet) {
+                AppSettingsSheet()
             }
         }
     }
@@ -347,7 +363,7 @@ struct RouterStatusDashboardView: View {
     ) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack {
-                Text(title)
+                Text(LocalizedStringKey(title))
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.secondary)
                 Spacer(minLength: 2)
@@ -362,10 +378,12 @@ struct RouterStatusDashboardView: View {
                 .foregroundStyle(.primary)
                 .lineLimit(1)
                 .minimumScaleFactor(0.85)
+                .ltrTechnical()
             Text(secondary)
                 .font(.caption.monospacedDigit())
                 .foregroundStyle(tint)
                 .lineLimit(1)
+                .ltrTechnical()
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(10)
@@ -389,6 +407,7 @@ struct RouterStatusDashboardView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(String(format: "%.2f GB", dataTracker.totalUsedGB))
                         .font(.title2.weight(.bold).monospacedDigit())
+                        .ltrTechnical()
                     Text(String(format: "of %.0f GB monthly quota (%d%%)", dataTracker.monthlyQuotaGB, dataTracker.percentUsed))
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -398,6 +417,7 @@ struct RouterStatusDashboardView: View {
                     Text(String(format: "%.2f GB", dataTracker.remainingGB))
                         .font(.headline.weight(.semibold).monospacedDigit())
                         .foregroundStyle(barColor)
+                        .ltrTechnical()
                     Text("Remaining")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
@@ -455,10 +475,10 @@ struct RouterStatusDashboardView: View {
                         .foregroundStyle(pingSeverityColor(summary.diagnosisSeverity))
                         .font(.title3)
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(summary.diagnosisTitle)
+                        Text(LocalizedStringKey(summary.diagnosisTitle))
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(pingSeverityColor(summary.diagnosisSeverity))
-                        Text(summary.diagnosisDetail)
+                        Text(LocalizedStringKey(summary.diagnosisDetail))
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -511,7 +531,7 @@ struct RouterStatusDashboardView: View {
 
     private func pingTargetChip(_ target: PingTargetResult) -> some View {
         VStack(alignment: .leading, spacing: 3) {
-            Text(target.label)
+            Text(LocalizedStringKey(target.label))
                 .font(.caption2.weight(.semibold))
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
@@ -519,14 +539,17 @@ struct RouterStatusDashboardView: View {
                 .font(.caption2.monospaced())
                 .foregroundStyle(.tertiary)
                 .lineLimit(1)
+                .ltrTechnical()
             if let avg = target.avgMs {
                 Text(String(format: "%.1f ms", avg))
                     .font(.subheadline.weight(.bold).monospacedDigit())
                     .foregroundStyle(avg < 40 ? .green : (avg < 100 ? .orange : .red))
+                    .ltrTechnical()
                 Text(String(format: "Jitter %.1f ms", target.jitterMs ?? 0))
                     .font(.caption2.monospacedDigit())
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
+                    .ltrTechnical()
             } else {
                 Text("Timeout")
                     .font(.caption.weight(.bold))

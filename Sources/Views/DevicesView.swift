@@ -7,16 +7,23 @@ struct DevicesView: View {
     @EnvironmentObject private var nicknameStore: NicknameStore
     @EnvironmentObject private var wolStore: WakeOnLANStore
     @EnvironmentObject private var dataTracker: MonthlyDataTrackerStore
+    @EnvironmentObject private var dismissedStore: DismissedDevicesStore
 
     @State private var editingTarget: DeviceNicknameTarget?
     @State private var reserveTarget: ReserveIPTarget?
     @State private var showingSignOutConfirmation: Bool = false
+    @State private var showingClearOfflineDialog: Bool = false
+    @State private var showingSettingsSheet: Bool = false
     @State private var showHostDiagnostics: Bool = false
     @State private var copiedDiagnostics: Bool = false
     @State private var radarExpanded: Bool = true
 
     private var displayedDevices: [RouterDevice] {
-        dashboardViewModel.filteredDevices(using: nicknameStore)
+        dashboardViewModel.filteredDevices(using: nicknameStore, excluding: dismissedStore)
+    }
+
+    private var visibleOfflineCount: Int {
+        dashboardViewModel.visibleOfflineCount(excluding: dismissedStore)
     }
 
     private var unknownDevices: [RouterDevice] {
@@ -48,7 +55,7 @@ struct DevicesView: View {
                         )
                         MetricChip(
                             title: "Offline",
-                            value: dashboardViewModel.offlineCount,
+                            value: visibleOfflineCount,
                             systemImage: "circle.dashed",
                             tint: .secondary
                         )
@@ -64,7 +71,7 @@ struct DevicesView: View {
 
                     Picker("Device Status", selection: $dashboardViewModel.statusFilter) {
                         ForEach(DeviceStatusFilter.allCases) { filter in
-                            Text(filter.rawValue).tag(filter)
+                            Text(LocalizedStringKey(filter.rawValue)).tag(filter)
                         }
                     }
                     .pickerStyle(.segmented)
@@ -128,8 +135,24 @@ struct DevicesView: View {
                                     Task {
                                         await dashboardViewModel.toggleBlock(for: device)
                                     }
+                                },
+                                onRemoveOffline: {
+                                    withAnimation {
+                                        dashboardViewModel.removeOfflineDevice(device, dismissedStore: dismissedStore)
+                                    }
                                 }
                             )
+                            .swipeActions(edge: .trailing, allowsFullSwipe: !device.isActive) {
+                                if !device.isActive {
+                                    Button(role: .destructive) {
+                                        withAnimation {
+                                            dashboardViewModel.removeOfflineDevice(device, dismissedStore: dismissedStore)
+                                        }
+                                    } label: {
+                                        Label("Remove", systemImage: "trash")
+                                    }
+                                }
+                            }
                         }
                     }
                 } header: {
@@ -156,6 +179,7 @@ struct DevicesView: View {
                                 Text(dashboardViewModel.diagnostics.hostInfoSummary)
                                     .font(.caption2.monospaced())
                                     .textSelection(.enabled)
+                                    .environment(\.layoutDirection, .leftToRight)
                             }
                             .padding(.vertical, 2)
                         }
@@ -170,6 +194,7 @@ struct DevicesView: View {
                                      : dashboardViewModel.diagnostics.recentlyUnblockedHostRaw)
                                     .font(.caption2.monospaced())
                                     .textSelection(.enabled)
+                                    .environment(\.layoutDirection, .leftToRight)
                             }
                             .padding(.vertical, 2)
                         }
@@ -214,7 +239,36 @@ struct DevicesView: View {
                     .accessibilityLabel("Sign Out")
                 }
 
-                ToolbarItem(placement: .navigationBarTrailing) {
+                ToolbarItemGroup(placement: .navigationBarTrailing) {
+                    Menu {
+                        Button(role: .destructive) {
+                            showingClearOfflineDialog = true
+                        } label: {
+                            Label("Clear Offline Devices", systemImage: "trash")
+                        }
+                        .disabled(visibleOfflineCount == 0)
+
+                        if !dismissedStore.dismissedMACs.isEmpty {
+                            Button {
+                                dismissedStore.clearAll()
+                                Task { await dashboardViewModel.refreshAll(dataTracker: dataTracker) }
+                            } label: {
+                                Label("Restore Removed Offline (\(dismissedStore.dismissedMACs.count))", systemImage: "arrow.uturn.backward")
+                            }
+                        }
+
+                        Divider()
+
+                        Button {
+                            showingSettingsSheet = true
+                        } label: {
+                            Label("Settings", systemImage: "gearshape.fill")
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                    }
+                    .accessibilityLabel("Device Actions")
+
                     Button {
                         Task { await dashboardViewModel.refreshAll(dataTracker: dataTracker) }
                     } label: {
@@ -233,6 +287,36 @@ struct DevicesView: View {
             }
             .sheet(item: $reserveTarget) { target in
                 ReserveIPSheet(target: target)
+            }
+            .sheet(isPresented: $showingSettingsSheet) {
+                AppSettingsSheet()
+            }
+            .confirmationDialog(
+                "Clear Offline Devices",
+                isPresented: $showingClearOfflineDialog,
+                titleVisibility: .visible
+            ) {
+                Button("Clear Offline (Keep Saved / Pinned)") {
+                    withAnimation {
+                        _ = dashboardViewModel.clearOfflineDevices(
+                            keepSavedAndPinned: true,
+                            nicknameStore: nicknameStore,
+                            dismissedStore: dismissedStore
+                        )
+                    }
+                }
+                Button("Clear All Offline (\(visibleOfflineCount))", role: .destructive) {
+                    withAnimation {
+                        _ = dashboardViewModel.clearOfflineDevices(
+                            keepSavedAndPinned: false,
+                            nicknameStore: nicknameStore,
+                            dismissedStore: dismissedStore
+                        )
+                    }
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("Removed offline devices will be hidden from both Offline and All lists until they reconnect online.")
             }
             .confirmationDialog(
                 "Sign out of \(authViewModel.activeRouterIP)?",
@@ -289,6 +373,7 @@ struct DevicesView: View {
                                 Text("\(device.ipAddress) • \(device.macAddress)")
                                     .font(.caption2.monospaced())
                                     .foregroundStyle(.secondary)
+                                    .environment(\.layoutDirection, .leftToRight)
                             }
                             Spacer()
                         }
@@ -341,10 +426,11 @@ private struct DeviceRowView: View {
     let onPinIP: () -> Void
     let onSaveToWoL: () -> Void
     let onToggleBlock: () -> Void
+    let onRemoveOffline: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            // Top Row: Icon + Device Name + Pin IP & Block/Unblock Buttons
+            // Top Row: Icon + Device Name + Pin IP / Remove Offline / Block Buttons
             HStack(alignment: .center, spacing: 8) {
                 Button(action: onTapEdit) {
                     HStack(alignment: .center, spacing: 10) {
@@ -368,12 +454,28 @@ private struct DeviceRowView: View {
                                 .font(.caption.monospacedDigit())
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
+                                .environment(\.layoutDirection, .leftToRight)
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+
+                if !device.isActive {
+                    Button(action: onRemoveOffline) {
+                        Image(systemName: "trash")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(Color.red)
+                            .padding(8)
+                            .background(
+                                Circle()
+                                    .fill(Color.red.opacity(0.14))
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Remove offline device \(displayName)")
+                }
 
                 if !device.macAddress.isEmpty {
                     Button(action: onPinIP) {
@@ -396,7 +498,7 @@ private struct DeviceRowView: View {
                                     .controlSize(.small)
                                     .frame(minWidth: 64)
                             } else {
-                                Text(isBlocked ? "Unblock" : "Block")
+                                Text(LocalizedStringKey(isBlocked ? "Unblock" : "Block"))
                                     .font(.caption.weight(.semibold))
                                     .frame(minWidth: 64)
                             }
@@ -424,6 +526,7 @@ private struct DeviceRowView: View {
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                         .minimumScaleFactor(0.85)
+                        .environment(\.layoutDirection, .leftToRight)
 
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 6) {
@@ -478,6 +581,14 @@ private struct DeviceRowView: View {
                 onTapEdit()
             } label: {
                 Label("Edit Custom Nickname", systemImage: "pencil")
+            }
+
+            if !device.isActive {
+                Button(role: .destructive) {
+                    onRemoveOffline()
+                } label: {
+                    Label("Remove Offline Device", systemImage: "trash")
+                }
             }
 
             if !device.macAddress.isEmpty {

@@ -69,6 +69,7 @@ final class RouterDashboardViewModel: ObservableObject {
 
     let api: HuaweiRouterAPI
     var onSessionExpired: (() -> Void)?
+    weak var dismissedDevicesStore: DismissedDevicesStore?
 
     private var bannerDismissTask: Task<Void, Never>?
 
@@ -84,6 +85,20 @@ final class RouterDashboardViewModel: ObservableObject {
 
     var offlineCount: Int {
         devices.filter { !$0.isActive }.count
+    }
+
+    func visibleDevices(excluding dismissedStore: DismissedDevicesStore?) -> [RouterDevice] {
+        guard let store = dismissedStore else { return devices }
+        return devices.filter { device in
+            // Smart Re-appear Rule: Online devices are NEVER hidden
+            if device.isActive { return true }
+            if device.macAddress.isEmpty { return true }
+            return !store.isDismissed(device.macAddress)
+        }
+    }
+
+    func visibleOfflineCount(excluding dismissedStore: DismissedDevicesStore?) -> Int {
+        visibleDevices(excluding: dismissedStore).filter { !$0.isActive }.count
     }
 
     var blockedDevicesCount: Int {
@@ -109,10 +124,14 @@ final class RouterDashboardViewModel: ObservableObject {
         wlanBasicConfigs[slot] ?? .empty(for: slot)
     }
 
-    func filteredDevices(using nicknameStore: NicknameStore) -> [RouterDevice] {
+    func filteredDevices(
+        using nicknameStore: NicknameStore,
+        excluding dismissedStore: DismissedDevicesStore? = nil
+    ) -> [RouterDevice] {
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let baseDevices = visibleDevices(excluding: dismissedStore ?? dismissedDevicesStore)
 
-        return devices.filter { device in
+        return baseDevices.filter { device in
             switch statusFilter {
             case .all:
                 break
@@ -140,6 +159,46 @@ final class RouterDashboardViewModel: ObservableObject {
                 || connection.contains(query)
                 || privateTag.contains(query)
         }
+    }
+
+    // MARK: - Offline Device Removal & Clearing
+
+    func removeOfflineDevice(_ device: RouterDevice, dismissedStore: DismissedDevicesStore) {
+        guard !device.isActive else { return }
+        if !device.macAddress.isEmpty {
+            dismissedStore.dismiss(macAddress: device.macAddress)
+        }
+        devices.removeAll { $0.id == device.id || (!device.macAddress.isEmpty && $0.macAddress.caseInsensitiveCompare(device.macAddress) == .orderedSame && !$0.isActive) }
+        showBanner("Removed offline device.", style: .success)
+    }
+
+    @discardableResult
+    func clearOfflineDevices(
+        keepSavedAndPinned: Bool,
+        nicknameStore: NicknameStore,
+        dismissedStore: DismissedDevicesStore
+    ) -> Int {
+        let candidates = visibleDevices(excluding: dismissedStore).filter { device in
+            guard !device.isActive else { return false }
+            if keepSavedAndPinned && !device.macAddress.isEmpty {
+                let isSaved = nicknameStore.hasNickname(for: device.macAddress)
+                let isPinned = staticLease(forMAC: device.macAddress) != nil
+                if isSaved || isPinned {
+                    return false
+                }
+            }
+            return true
+        }
+
+        guard !candidates.isEmpty else { return 0 }
+
+        let macsToDismiss = candidates.compactMap { $0.macAddress.isEmpty ? nil : $0.macAddress }
+        dismissedStore.dismiss(macAddresses: macsToDismiss)
+
+        let removedIDs = Set(candidates.map(\.id))
+        devices.removeAll { removedIDs.contains($0.id) }
+        showBanner("Cleared \(candidates.count) offline device\(candidates.count == 1 ? "" : "s").", style: .success)
+        return candidates.count
     }
 
     /// Resolves which SSID slot applies to a device.
@@ -220,6 +279,8 @@ final class RouterDashboardViewModel: ObservableObject {
             // Sequential requests avoid SessionID_R3 race conditions on Huawei HG630 V2 during auto re-auth
             let newDevices = try await api.fetchConnectedDevices()
             let newFilters = try await api.fetchWLANFilterConfigs()
+            // Smart Re-appear Rule: un-dismiss any device that came back Online
+            dismissedDevicesStore?.unDismissOnlineDevices(newDevices)
             devices = newDevices
             wlanFilters = newFilters
             lastUpdated = Date()
@@ -394,6 +455,7 @@ final class RouterDashboardViewModel: ObservableObject {
             let newFilters = try await api.fetchWLANFilterConfigs()
             wlanFilters = newFilters
             let newDevices = try await api.fetchConnectedDevices()
+            dismissedDevicesStore?.unDismissOnlineDevices(newDevices)
             devices = newDevices
             lastUpdated = Date()
         } catch let routerError as RouterError {

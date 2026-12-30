@@ -43,11 +43,11 @@ enum SSIDSlot: String, CaseIterable, Identifiable, Hashable, Sendable {
     }
 
     static func from(configurationID: String) -> SSIDSlot? {
-        let normalized = configurationID.trimmingCharacters(in: .whitespacesAndNewlines)
-        if normalized.contains("WLANConfiguration.1") {
+        let normalized = configurationID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if normalized.contains("wlanconfiguration.1") || normalized == "ssid1" {
             return .ssid1
         }
-        if normalized.contains("WLANConfiguration.2") {
+        if normalized.contains("wlanconfiguration.2") || normalized == "ssid2" {
             return .ssid2
         }
         return nil
@@ -478,6 +478,8 @@ struct WLANBasicConfig: Hashable, Equatable, Sendable {
     var rawFields: [String: JSONValue]
     /// Discovered router endpoint path that served this config (e.g. `/api/ntwk/WlanBasic`)
     var endpointPath: String = "/api/ntwk/WlanBasic"
+    /// `true` only when this SSID entry was genuinely returned by the router (not synthesized empty)
+    var isLoadedFromRouter: Bool = false
 
     var ssidSlot: SSIDSlot? {
         SSIDSlot.from(configurationID: id)
@@ -504,7 +506,8 @@ struct WLANBasicConfig: Hashable, Equatable, Sendable {
             channelFieldKey: "Channel",
             transmitPowerFieldKey: "TransmitPower",
             rawFields: [:],
-            endpointPath: "/api/ntwk/WlanBasic"
+            endpointPath: "/api/ntwk/WlanBasic",
+            isLoadedFromRouter: false
         )
     }
 }

@@ -29,6 +29,7 @@ struct WiFiQRCodeSheet: View {
                     VStack(spacing: 6) {
                         Text(ssid.isEmpty ? slot.displayName : ssid)
                             .font(.title2.weight(.bold))
+                            .ltrTechnical()
                         HStack(spacing: 8) {
                             BadgePill(text: slot.displayName, systemImage: "wifi", tint: .blue)
                             BadgePill(text: isHidden ? "Hidden SSID" : "Visible", systemImage: isHidden ? "eye.slash" : "eye", tint: isHidden ? .orange : .green)
@@ -71,6 +72,7 @@ struct WiFiQRCodeSheet: View {
                                     SecureField("Enter Wi-Fi password for QR", text: $qrPasswordInput)
                                 }
                             }
+                            .ltrTechnical()
                             .padding(10)
                             .background(
                                 RoundedRectangle(cornerRadius: 10, style: .continuous)

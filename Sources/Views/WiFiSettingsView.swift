@@ -15,9 +15,13 @@ struct WiFiSettingsView: View {
     @State private var showPassword: Bool = false
     @State private var showSaveConfirmation: Bool = false
     @State private var showQRCodeSheet: Bool = false
+    @State private var showRawDebugSheet: Bool = false
     @State private var copiedError: Bool = false
     @State private var copiedDiagnostics: Bool = false
     @State private var showDiagnostics: Bool = false
+    @State private var hasAttemptedSave: Bool = false
+    @State private var hasEditedSSID: Bool = false
+    @State private var hasEditedPassword: Bool = false
     @FocusState private var focusedField: Field?
 
     private enum Field {
@@ -40,8 +44,26 @@ struct WiFiSettingsView: View {
         return true
     }
 
-    private var shouldShowValidationErrors: Bool {
-        dashboardViewModel.wifiSettingsLoaded || !ssidInput.isEmpty || !passwordInput.isEmpty
+    /// Only show SSID validation errors after a save attempt or explicit user edit on a loaded config,
+    /// NEVER while loading or when SSID 2 was not returned by the router.
+    private var shouldShowSSIDValidationError: Bool {
+        if dashboardViewModel.isLoadingWiFiSettings || !dashboardViewModel.wifiSettingsLoaded {
+            return false
+        }
+        if hasAttemptedSave {
+            return true
+        }
+        return currentConfig.isLoadedFromRouter && hasEditedSSID
+    }
+
+    private var shouldShowPasswordValidationError: Bool {
+        if dashboardViewModel.isLoadingWiFiSettings || !dashboardViewModel.wifiSettingsLoaded {
+            return false
+        }
+        if hasAttemptedSave {
+            return true
+        }
+        return hasEditedPassword && !passwordInput.isEmpty
     }
 
     private var ssidValidationError: String? {
@@ -82,13 +104,25 @@ struct WiFiSettingsView: View {
         return false
     }
 
-    private var canSave: Bool {
+    private var canSubmitSave: Bool {
         dashboardViewModel.wifiSettingsLoaded
             && !dashboardViewModel.isLoadingWiFiSettings
             && !dashboardViewModel.isSavingWiFiSettings
-            && ssidValidationError == nil
-            && passwordValidationError == nil
             && hasUnsavedChanges
+    }
+
+    private var formattedSecurityMode: String {
+        guard let raw = currentConfig.beaconType?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty else {
+            return "WPA/WPA2-PSK"
+        }
+        switch raw.lowercased() {
+        case "wpaand11i": return "WPA / WPA2-PSK (Mixed)"
+        case "11i": return "WPA2-PSK (AES)"
+        case "wpa": return "WPA-PSK"
+        case "basic", "none": return "Open / WEP"
+        default: return raw
+        }
     }
 
     var body: some View {
@@ -109,6 +143,47 @@ struct WiFiSettingsView: View {
                 } footer: {
                     Text("Endpoint: \(currentConfig.endpointPath) • \(currentConfig.id)")
                         .font(.caption2.monospaced())
+                        .environment(\.layoutDirection, .leftToRight)
+                }
+
+                // SSID 2 Not Returned by Router Warning + Raw Debug Button
+                if selectedSlot == .ssid2 && dashboardViewModel.wifiSettingsLoaded && !dashboardViewModel.isLoadingWiFiSettings && !currentConfig.isLoadedFromRouter {
+                    Section {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Label("Guest Wi-Fi (SSID 2) Not Returned by Router", systemImage: "info.circle.fill")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.orange)
+
+                            Text("Your Huawei HG630 V2 firmware returned only SSID 1 from its Wi-Fi endpoint. You can inspect the redacted router response below or fill in SSID 2 details and apply.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+
+                            HStack(spacing: 10) {
+                                Button {
+                                    showRawDebugSheet = true
+                                } label: {
+                                    Label("View Raw Response / Debug Info", systemImage: "doc.text.magnifyingglass")
+                                        .font(.caption.weight(.semibold))
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+
+                                Button {
+                                    Task {
+                                        await dashboardViewModel.refreshWiFiSettings()
+                                        syncDraftFromRouter()
+                                    }
+                                } label: {
+                                    Label("Retry", systemImage: "arrow.clockwise")
+                                        .font(.caption.weight(.semibold))
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                            }
+                        }
+                        .padding(.vertical, 4)
+                    }
                 }
 
                 // Exact API Error Debug Banner
@@ -121,12 +196,9 @@ struct WiFiSettingsView: View {
                                     .foregroundStyle(.red)
                                 Spacer()
                                 Button {
-                                    Task {
-                                        await dashboardViewModel.refreshWiFiSettings()
-                                        syncDraftFromRouter()
-                                    }
+                                    showRawDebugSheet = true
                                 } label: {
-                                    Label("Retry", systemImage: "arrow.clockwise")
+                                    Label("Debug Info", systemImage: "doc.text.magnifyingglass")
                                         .font(.caption.weight(.medium))
                                 }
                                 .buttonStyle(.bordered)
@@ -151,6 +223,7 @@ struct WiFiSettingsView: View {
                                 .foregroundStyle(.primary)
                                 .textSelection(.enabled)
                                 .fixedSize(horizontal: false, vertical: true)
+                                .environment(\.layoutDirection, .leftToRight)
                         }
                         .padding(.vertical, 4)
                     }
@@ -222,17 +295,30 @@ struct WiFiSettingsView: View {
                             TextField("Enter Wi-Fi network name", text: $ssidInput)
                                 .textInputAutocapitalization(.never)
                                 .autocorrectionDisabled(true)
+                                .environment(\.layoutDirection, .leftToRight)
                                 .focused($focusedField, equals: .ssid)
                                 .submitLabel(.next)
+                                .onChange(of: ssidInput) { _ in
+                                    if focusedField == .ssid {
+                                        hasEditedSSID = true
+                                    }
+                                }
                                 .onSubmit { focusedField = .password }
 
-                            if shouldShowValidationErrors, let ssidErr = ssidValidationError {
+                            if shouldShowSSIDValidationError, let ssidErr = ssidValidationError {
                                 Text(ssidErr)
                                     .font(.caption)
                                     .foregroundStyle(.red)
                             }
                         }
                         .padding(.vertical, 2)
+
+                        LabeledContent("Security Mode") {
+                            Text(formattedSecurityMode)
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(.secondary)
+                                .environment(\.layoutDirection, .leftToRight)
+                        }
 
                         VStack(alignment: .leading, spacing: 6) {
                             HStack {
@@ -257,8 +343,14 @@ struct WiFiSettingsView: View {
                                         SecureField(passwordPlaceholder, text: $passwordInput)
                                     }
                                 }
+                                .environment(\.layoutDirection, .leftToRight)
                                 .focused($focusedField, equals: .password)
                                 .submitLabel(.done)
+                                .onChange(of: passwordInput) { _ in
+                                    if focusedField == .password {
+                                        hasEditedPassword = true
+                                    }
+                                }
                                 .onSubmit { focusedField = nil }
 
                                 Button {
@@ -272,7 +364,7 @@ struct WiFiSettingsView: View {
                                 .accessibilityLabel(showPassword ? "Hide Wi-Fi password" : "Show Wi-Fi password")
                             }
 
-                            if shouldShowValidationErrors, let passErr = passwordValidationError {
+                            if shouldShowPasswordValidationError, let passErr = passwordValidationError {
                                 Text(passErr)
                                     .font(.caption)
                                     .foregroundStyle(.red)
@@ -398,6 +490,10 @@ struct WiFiSettingsView: View {
                     Section {
                         Button {
                             focusedField = nil
+                            hasAttemptedSave = true
+                            guard ssidValidationError == nil && passwordValidationError == nil else {
+                                return
+                            }
                             showSaveConfirmation = true
                         } label: {
                             HStack(spacing: 10) {
@@ -417,7 +513,7 @@ struct WiFiSettingsView: View {
                             .padding(.vertical, 6)
                         }
                         .buttonStyle(.borderedProminent)
-                        .disabled(!canSave)
+                        .disabled(!canSubmitSave)
                         .listRowInsets(EdgeInsets(top: 6, leading: 0, bottom: 6, trailing: 0))
                         .listRowBackground(Color.clear)
                     }
@@ -426,51 +522,31 @@ struct WiFiSettingsView: View {
                     Section {
                         DisclosureGroup("Router API Field Diagnostics", isExpanded: $showDiagnostics) {
                             LabeledContent("Discovered Path") {
-                                Text(dashboardViewModel.diagnostics.wlanBasicEndpoint)
+                                Text(currentConfig.endpointPath)
                                     .font(.caption.monospaced())
+                                    .environment(\.layoutDirection, .leftToRight)
                             }
+                            LabeledContent("Loaded from Router", value: currentConfig.isLoadedFromRouter ? "Yes" : "Fallback Template")
                             LabeledContent("Status", value: currentConfig.isEnabled ? "Enabled" : "Disabled")
                             LabeledContent("Broadcast", value: currentConfig.isHidden ? "Hidden" : "Visible")
+                            LabeledContent("Security", value: formattedSecurityMode)
                             LabeledContent("Channel", value: currentConfig.channel == 0 ? "Auto" : "\(currentConfig.channel)")
                             LabeledContent("Transmit Power", value: "\(currentConfig.transmitPower)%")
                             LabeledContent("Max Devices Key") {
                                 Text("\(currentConfig.maxDevicesFieldKey) = \(currentConfig.maxConnectedDevices)")
                                     .font(.caption.monospaced())
-                            }
-
-                            if !dashboardViewModel.diagnostics.wlanBasicGetRaw.isEmpty {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text("Raw GET JSON (Password Redacted):")
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundStyle(.secondary)
-                                    Text(dashboardViewModel.diagnostics.wlanBasicGetRaw)
-                                        .font(.caption2.monospaced())
-                                        .textSelection(.enabled)
-                                }
-                                .padding(.vertical, 2)
-                            }
-
-                            if !dashboardViewModel.diagnostics.wlanBasicPostRaw.isEmpty {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text("Last POST Response:")
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundStyle(.secondary)
-                                    Text(dashboardViewModel.diagnostics.wlanBasicPostRaw)
-                                        .font(.caption2.monospaced())
-                                        .textSelection(.enabled)
-                                }
-                                .padding(.vertical, 2)
+                                    .environment(\.layoutDirection, .leftToRight)
                             }
 
                             Button {
-                                let d = dashboardViewModel.diagnostics
-                                let combined = [
-                                    "Endpoint: \(d.wlanBasicEndpoint)",
-                                    "Probe Log:\n\(d.probeLog)",
-                                    "GET (Password Redacted):\n\(d.wlanBasicGetRaw)",
-                                    "POST:\n\(d.wlanBasicPostRaw)"
-                                ].joined(separator: "\n\n")
-                                UIPasteboard.general.string = combined
+                                showRawDebugSheet = true
+                            } label: {
+                                Label("View Raw Response / Debug Info", systemImage: "doc.text.magnifyingglass")
+                                    .font(.subheadline)
+                            }
+
+                            Button {
+                                UIPasteboard.general.string = combinedDebugText
                                 copiedDiagnostics = true
                                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
                                     copiedDiagnostics = false
@@ -516,6 +592,9 @@ struct WiFiSettingsView: View {
                     isHidden: isHiddenInput
                 )
             }
+            .sheet(isPresented: $showRawDebugSheet) {
+                WiFiRawDebugSheet(debugText: combinedDebugText)
+            }
             .task {
                 if !dashboardViewModel.wifiSettingsLoaded {
                     await dashboardViewModel.refreshWiFiSettings()
@@ -524,6 +603,9 @@ struct WiFiSettingsView: View {
             }
             .onChange(of: selectedSlot) { _ in
                 dashboardViewModel.wifiSettingsError = nil
+                hasAttemptedSave = false
+                hasEditedSSID = false
+                hasEditedPassword = false
                 syncDraftFromRouter()
             }
             .onChange(of: dashboardViewModel.wifiSettingsLoaded) { loaded in
@@ -552,6 +634,9 @@ struct WiFiSettingsView: View {
                             transmitPower: transmitPowerInput
                         )
                         if success {
+                            hasAttemptedSave = false
+                            hasEditedSSID = false
+                            hasEditedPassword = false
                             syncDraftFromRouter()
                         }
                     }
@@ -562,6 +647,20 @@ struct WiFiSettingsView: View {
                 )
             }
         }
+    }
+
+    private var combinedDebugText: String {
+        let d = dashboardViewModel.diagnostics
+        return [
+            "Selected Slot: \(selectedSlot.displayName) (\(currentConfig.id))",
+            "Loaded From Router: \(currentConfig.isLoadedFromRouter)",
+            "Primary Endpoint: \(d.wlanBasicEndpoint)",
+            "Slot Endpoint: \(currentConfig.endpointPath)",
+            "SSID 2 Discovery:\n\(d.wlanSSID2DebugRaw.isEmpty ? "N/A" : d.wlanSSID2DebugRaw)",
+            "Probe Log:\n\(d.probeLog.isEmpty ? "N/A" : d.probeLog)",
+            "GET (Passwords Redacted):\n\(d.wlanBasicGetRaw.isEmpty ? "N/A" : d.wlanBasicGetRaw)",
+            "Last POST:\n\(d.wlanBasicPostRaw.isEmpty ? "N/A" : d.wlanBasicPostRaw)"
+        ].joined(separator: "\n\n")
     }
 
     private var passwordPlaceholder: String {
@@ -579,5 +678,55 @@ struct WiFiSettingsView: View {
         maxDevicesInput = max(1, config.maxConnectedDevices)
         channelInput = config.channel
         transmitPowerInput = config.transmitPower
+    }
+}
+
+private struct WiFiRawDebugSheet: View {
+    let debugText: String
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var copied = false
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("All Wi-Fi passwords and keys are automatically redacted as [REDACTED].")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+
+                    Text(debugText)
+                        .font(.caption2.monospaced())
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(12)
+                        .background(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .fill(Color(.secondarySystemGroupedBackground))
+                        )
+                        .environment(\.layoutDirection, .leftToRight)
+                }
+                .padding()
+            }
+            .background(Color(.systemGroupedBackground))
+            .navigationTitle("Raw Response / Debug Info")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Done") { dismiss() }
+                }
+                ToolbarItem(placement: .primaryAction) {
+                    Button {
+                        UIPasteboard.general.string = debugText
+                        copied = true
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                            copied = false
+                        }
+                    } label: {
+                        Label(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc")
+                    }
+                }
+            }
+        }
     }
 }

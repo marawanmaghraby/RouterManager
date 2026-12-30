@@ -174,6 +174,7 @@ struct DNSProtectionView: View {
                                     .textInputAutocapitalization(.never)
                                     .autocorrectionDisabled(true)
                                     .font(.body.monospaced())
+                                    .ltrTechnical()
                                     .focused($focusedField, equals: .primaryDNS)
                                     .submitLabel(.next)
                                     .onSubmit { focusedField = .secondaryDNS }
@@ -204,6 +205,7 @@ struct DNSProtectionView: View {
                                     .textInputAutocapitalization(.never)
                                     .autocorrectionDisabled(true)
                                     .font(.body.monospaced())
+                                    .ltrTechnical()
                                     .focused($focusedField, equals: .secondaryDNS)
                                     .submitLabel(.done)
                                     .onSubmit { focusedField = nil }
@@ -269,6 +271,7 @@ struct DNSProtectionView: View {
                                         }
                                     }
                                     .font(.footnote.monospaced())
+                                    .ltrTechnical()
                                     .focused($focusedField, equals: .nextDNSURL)
                                     .submitLabel(.done)
                                     .onSubmit {

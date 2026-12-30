@@ -45,6 +45,7 @@ struct AddMACSheet: View {
                         .font(.body.monospaced())
                         .textInputAutocapitalization(.characters)
                         .autocorrectionDisabled(true)
+                        .ltrTechnical()
                         .focused($focusedField, equals: .mac)
                         .submitLabel(.next)
                         .onSubmit { focusedField = .nickname }
@@ -56,6 +57,7 @@ struct AddMACSheet: View {
                             Text(formatted)
                                 .font(.caption.monospaced())
                                 .foregroundStyle(.secondary)
+                                .ltrTechnical()
 
                             Spacer()
 
@@ -112,6 +114,7 @@ struct AddMACSheet: View {
                                         Text("\(device.ipAddress) • \(device.macAddress)")
                                             .font(.caption.monospaced())
                                             .foregroundStyle(.secondary)
+                                            .ltrTechnical()
                                     }
                                     Spacer()
                                     if normalizedMAC == device.macAddress {

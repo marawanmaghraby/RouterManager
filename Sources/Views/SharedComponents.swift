@@ -14,7 +14,7 @@ struct BadgePill: View {
                 Image(systemName: systemImage)
                     .font(.caption2.weight(.semibold))
             }
-            Text(text)
+            Text(LocalizedStringKey(text))
                 .font(.caption2.weight(.semibold))
                 .lineLimit(1)
         }
@@ -43,7 +43,7 @@ struct MetricChip: View {
                 Image(systemName: systemImage)
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(tint)
-                Text(title)
+                Text(LocalizedStringKey(title))
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -76,11 +76,11 @@ struct EmptyStateView: View {
                 .font(.system(size: 38))
                 .foregroundStyle(.secondary)
 
-            Text(title)
+            Text(LocalizedStringKey(title))
                 .font(.headline)
                 .foregroundStyle(.primary)
 
-            Text(message)
+            Text(LocalizedStringKey(message))
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
@@ -88,7 +88,7 @@ struct EmptyStateView: View {
 
             if let actionTitle = actionTitle, let action = action {
                 Button(action: action) {
-                    Text(actionTitle)
+                    Text(LocalizedStringKey(actionTitle))
                         .font(.subheadline.weight(.semibold))
                         .padding(.horizontal, 16)
                         .padding(.vertical, 8)

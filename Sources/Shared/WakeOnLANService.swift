@@ -3,6 +3,18 @@ import Combine
 import Darwin
 import Network
 
+// MARK: - Wake-on-LAN Online Detection State
+
+enum WoLOnlineState: Equatable, Hashable, Sendable {
+    case onlineRouter
+    case onlineLAN
+    case offline
+
+    var isOnline: Bool {
+        self == .onlineRouter || self == .onlineLAN
+    }
+}
+
 // MARK: - Wake-on-LAN Device Model
 
 struct WoLDevice: Codable, Identifiable, Hashable, Sendable {
@@ -74,6 +86,10 @@ enum WakeOnLANService {
             index = next
         }
         return pairs.joined(separator: ":")
+    }
+
+    static func strippedMAC(_ raw: String) -> String {
+        raw.uppercased().filter { ($0 >= "0" && $0 <= "9") || ($0 >= "A" && $0 <= "F") }
     }
 
     /// Builds the 102-byte Wake-on-LAN Magic Packet (`6x 0xFF` + `16x MAC bytes`).
@@ -176,14 +192,18 @@ enum WakeOnLANService {
         }
     }
 
-    /// Lightweight local host reachability probe after sending a WoL packet.
-    /// Probes common Windows/Linux/macOS LAN ports (445 SMB, 3389 RDP, 22 SSH, 80 HTTP, 135 RPC).
-    /// Even a TCP RST (connection refused) proves the host's IP stack is awake and Online!
-    static func checkHostOnline(ipAddress: String, timeoutSeconds: Double = 1.6) async -> Bool {
+    /// Fast concurrent non-blocking LAN TCP probe across standard Windows ports
+    /// (445 SMB, 135 RPC, 3389 RDP, 139 NetBIOS, 80 HTTP).
+    /// Treats BOTH a successful connect AND an explicit `ECONNREFUSED` (TCP RST) as proof the host is Online!
+    static func checkHostOnline(
+        ipAddress: String,
+        timeoutSeconds: Double = 1.3
+    ) async -> Bool {
         let trimmed = ipAddress.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, trimmed != "—" else { return false }
 
-        let probePorts: [UInt16] = [445, 3389, 22, 80, 135]
+        let probePorts: [UInt16] = [445, 135, 3389, 139, 80]
+
         return await withTaskGroup(of: Bool.self) { group in
             for port in probePorts {
                 group.addTask {
@@ -215,7 +235,7 @@ enum WakeOnLANService {
                     stateBox.finish(with: true)
                 case .failed(let error):
                     connection.cancel()
-                    // POSIX ECONNREFUSED (61) means the PC's OS actively replied with TCP RST -> host IS Online!
+                    // POSIX ECONNREFUSED means the PC's OS actively replied with TCP RST -> host IS Online!
                     if case .posix(let code) = error, code == .ECONNREFUSED {
                         stateBox.finish(with: true)
                     } else {
@@ -265,8 +285,12 @@ final class WakeOnLANStore: ObservableObject {
     static let storageKey = "rm_wol_devices_v1"
 
     @Published private(set) var devices: [WoLDevice] = []
-    @Published private(set) var onlineDeviceIDs: Set<UUID> = []
+    @Published private(set) var onlineStates: [UUID: WoLOnlineState] = [:]
     @Published private(set) var checkingDeviceIDs: Set<UUID> = []
+
+    var onlineDeviceIDs: Set<UUID> {
+        Set(onlineStates.filter { $0.value.isOnline }.keys)
+    }
 
     init() {
         load()
@@ -284,7 +308,28 @@ final class WakeOnLANStore: ObservableObject {
         load()
     }
 
-    func addOrUpdate(name: String, macAddress: String, ipAddress: String, broadcastAddress: String = WakeOnLANService.defaultBroadcastAddress) -> Bool {
+    func onlineState(for deviceID: UUID) -> WoLOnlineState {
+        onlineStates[deviceID] ?? .offline
+    }
+
+    func setOnlineState(_ state: WoLOnlineState, for deviceID: UUID) {
+        onlineStates[deviceID] = state
+    }
+
+    func setChecking(_ isChecking: Bool, for deviceID: UUID) {
+        if isChecking {
+            checkingDeviceIDs.insert(deviceID)
+        } else {
+            checkingDeviceIDs.remove(deviceID)
+        }
+    }
+
+    func addOrUpdate(
+        name: String,
+        macAddress: String,
+        ipAddress: String,
+        broadcastAddress: String = WakeOnLANService.defaultBroadcastAddress
+    ) -> Bool {
         guard let normalizedMAC = WakeOnLANService.normalizeMAC(macAddress) else {
             return false
         }
@@ -312,7 +357,8 @@ final class WakeOnLANStore: ObservableObject {
 
     func remove(id: UUID) {
         devices.removeAll { $0.id == id }
-        onlineDeviceIDs.remove(id)
+        onlineStates.removeValue(forKey: id)
+        checkingDeviceIDs.remove(id)
         persist()
     }
 
@@ -321,50 +367,32 @@ final class WakeOnLANStore: ObservableObject {
         return devices.contains { $0.macAddress.caseInsensitiveCompare(normalized) == .orderedSame }
     }
 
-    func wake(_ device: WoLDevice) async throws -> Bool {
+    func sendMagicPacketOnly(for device: WoLDevice) throws {
         try WakeOnLANService.sendMagicPacket(
             macAddress: device.macAddress,
             broadcastAddress: device.broadcastAddress
         )
-
         if let idx = devices.firstIndex(where: { $0.id == device.id }) {
             devices[idx].lastWokenAt = Date()
             persist()
         }
-
-        // Perform a short ping/reachability check to update status to Online
-        guard !device.ipAddress.isEmpty else { return false }
-        checkingDeviceIDs.insert(device.id)
-        defer { checkingDeviceIDs.remove(device.id) }
-
-        // Give the PC network card a brief moment, then probe twice
-        try? await Task.sleep(nanoseconds: 1_500_000_000)
-        if await WakeOnLANService.checkHostOnline(ipAddress: device.ipAddress, timeoutSeconds: 1.5) {
-            onlineDeviceIDs.insert(device.id)
-            return true
-        }
-
-        try? await Task.sleep(nanoseconds: 2_000_000_000)
-        let secondCheck = await WakeOnLANService.checkHostOnline(ipAddress: device.ipAddress, timeoutSeconds: 1.5)
-        if secondCheck {
-            onlineDeviceIDs.insert(device.id)
-        } else {
-            onlineDeviceIDs.remove(device.id)
-        }
-        return secondCheck
     }
 
-    func checkOnlineStatus(for device: WoLDevice) async {
-        guard !device.ipAddress.isEmpty else { return }
+    func checkLANStatus(for device: WoLDevice) async -> WoLOnlineState {
+        guard !device.ipAddress.isEmpty else {
+            onlineStates[device.id] = .offline
+            return .offline
+        }
         checkingDeviceIDs.insert(device.id)
         defer { checkingDeviceIDs.remove(device.id) }
 
-        let reachable = await WakeOnLANService.checkHostOnline(ipAddress: device.ipAddress, timeoutSeconds: 1.4)
-        if reachable {
-            onlineDeviceIDs.insert(device.id)
-        } else {
-            onlineDeviceIDs.remove(device.id)
-        }
+        let reachable = await WakeOnLANService.checkHostOnline(
+            ipAddress: device.ipAddress,
+            timeoutSeconds: 1.3
+        )
+        let state: WoLOnlineState = reachable ? .onlineLAN : .offline
+        onlineStates[device.id] = state
+        return state
     }
 
     private func load() {

@@ -8,6 +8,8 @@ struct RouterManagerApp: App {
     @StateObject private var customDNSStore: CustomDNSStore
     @StateObject private var wolStore: WakeOnLANStore
     @StateObject private var dataTracker: MonthlyDataTrackerStore
+    @StateObject private var dismissedStore: DismissedDevicesStore
+    @StateObject private var appSettings: AppSettingsStore
 
     init() {
         let sharedAPI = HuaweiRouterAPI()
@@ -17,7 +19,10 @@ struct RouterManagerApp: App {
         let dnsStore = CustomDNSStore()
         let wol = WakeOnLANStore()
         let tracker = MonthlyDataTrackerStore()
+        let dismissed = DismissedDevicesStore()
+        let settings = AppSettingsStore()
 
+        dashboardVM.dismissedDevicesStore = dismissed
         dashboardVM.onSessionExpired = { [weak authVM, weak dashboardVM] in
             Task { @MainActor in
                 dashboardVM?.resetState()
@@ -31,6 +36,8 @@ struct RouterManagerApp: App {
         _customDNSStore = StateObject(wrappedValue: dnsStore)
         _wolStore = StateObject(wrappedValue: wol)
         _dataTracker = StateObject(wrappedValue: tracker)
+        _dismissedStore = StateObject(wrappedValue: dismissed)
+        _appSettings = StateObject(wrappedValue: settings)
     }
 
     var body: some Scene {
@@ -42,6 +49,11 @@ struct RouterManagerApp: App {
                 .environmentObject(customDNSStore)
                 .environmentObject(wolStore)
                 .environmentObject(dataTracker)
+                .environmentObject(dismissedStore)
+                .environmentObject(appSettings)
+                .environment(\.locale, appSettings.resolvedLocale)
+                .environment(\.layoutDirection, appSettings.layoutDirection)
+                .preferredColorScheme(appSettings.preferredColorScheme)
         }
     }
 }

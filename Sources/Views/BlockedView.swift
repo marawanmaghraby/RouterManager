@@ -359,6 +359,7 @@ private struct BlockedDeviceRowView: View {
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
                                 .minimumScaleFactor(0.85)
+                                .ltrTechnical()
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)

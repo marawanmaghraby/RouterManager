@@ -40,6 +40,7 @@ struct ReserveIPSheet: View {
                     LabeledContent("MAC Address") {
                         Text(target.macAddress)
                             .font(.caption.monospaced())
+                            .ltrTechnical()
                     }
                 }
 
@@ -49,6 +50,7 @@ struct ReserveIPSheet: View {
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled(true)
                         .font(.body.monospaced())
+                        .ltrTechnical()
 
                     if let msg = validationMessage {
                         Text(msg)
@@ -63,7 +65,11 @@ struct ReserveIPSheet: View {
 
                 if let lease = existingLease {
                     Section("Current Reservation") {
-                        LabeledContent("Pinned IP", value: lease.ipAddress)
+                        LabeledContent("Pinned IP") {
+                            Text(lease.ipAddress)
+                                .font(.body.monospaced())
+                                .ltrTechnical()
+                        }
                         Button(role: .destructive) {
                             Task {
                                 await dashboardViewModel.deleteStaticLease(lease)
